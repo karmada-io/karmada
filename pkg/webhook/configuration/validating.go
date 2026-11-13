@@ -76,6 +76,7 @@ var supportedInterpreterOperation = sets.NewString(
 	string(configv1alpha1.InterpreterOperationAll),
 	string(configv1alpha1.InterpreterOperationInterpretReplica),
 	string(configv1alpha1.InterpreterOperationInterpretComponent),
+	string(configv1alpha1.InterpreterOperationInterpretPodSelector),
 	string(configv1alpha1.InterpreterOperationInterpretDependency),
 	string(configv1alpha1.InterpreterOperationReviseReplica),
 	string(configv1alpha1.InterpreterOperationRetain),

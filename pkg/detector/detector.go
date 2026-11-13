@@ -491,6 +491,7 @@ func (d *ResourceDetector) ApplyPolicy(object *unstructured.Unstructured, object
 			bindingCopy.Spec.ReplicaRequirements = binding.Spec.ReplicaRequirements
 			bindingCopy.Spec.Replicas = binding.Spec.Replicas
 			bindingCopy.Spec.Components = binding.Spec.Components
+			bindingCopy.Spec.PodSelector = binding.Spec.PodSelector
 			bindingCopy.Spec.PropagateDeps = binding.Spec.PropagateDeps
 			bindingCopy.Spec.SchedulerName = binding.Spec.SchedulerName
 			bindingCopy.Spec.Placement = binding.Spec.Placement
@@ -584,6 +585,7 @@ func (d *ResourceDetector) ApplyClusterPolicy(object *unstructured.Unstructured,
 				bindingCopy.Spec.ReplicaRequirements = binding.Spec.ReplicaRequirements
 				bindingCopy.Spec.Replicas = binding.Spec.Replicas
 				bindingCopy.Spec.Components = binding.Spec.Components
+				bindingCopy.Spec.PodSelector = binding.Spec.PodSelector
 				bindingCopy.Spec.PropagateDeps = binding.Spec.PropagateDeps
 				bindingCopy.Spec.SchedulerName = binding.Spec.SchedulerName
 				bindingCopy.Spec.Placement = binding.Spec.Placement
@@ -636,6 +638,7 @@ func (d *ResourceDetector) ApplyClusterPolicy(object *unstructured.Unstructured,
 				bindingCopy.Spec.ReplicaRequirements = binding.Spec.ReplicaRequirements
 				bindingCopy.Spec.Replicas = binding.Spec.Replicas
 				bindingCopy.Spec.Components = binding.Spec.Components
+				bindingCopy.Spec.PodSelector = binding.Spec.PodSelector
 				bindingCopy.Spec.SchedulerName = binding.Spec.SchedulerName
 				bindingCopy.Spec.Placement = binding.Spec.Placement
 				bindingCopy.Spec.Failover = binding.Spec.Failover
@@ -1533,9 +1536,36 @@ func (d *ResourceDetector) applyReplicaInterpretation(object *unstructured.Unstr
 
 		spec.Replicas = replicas
 		spec.ReplicaRequirements = replicaRequirements
+		spec.PodSelector = d.interpretPodSelector(object)
 	}
 
 	return nil
+}
+
+// interpretPodSelector returns the label selector that identifies the Pods derived from the object.
+// The pod selector is not a prerequisite for scheduling, so it returns nil rather than an error when
+// the selector is unavailable. A binding without pod selector is never selected as a preemption victim.
+func (d *ResourceDetector) interpretPodSelector(object *unstructured.Unstructured) *metav1.LabelSelector {
+	gvk := object.GroupVersionKind()
+	if !features.PriorityBasedPreemptiveSchedulingEnabled() || !d.ResourceInterpreter.HookEnabled(gvk, configv1alpha1.InterpreterOperationInterpretPodSelector) {
+		return nil
+	}
+
+	selector, err := d.ResourceInterpreter.GetPodSelector(object)
+	if err == nil && selector != nil {
+		_, err = metav1.LabelSelectorAsSelector(selector)
+	}
+	if err != nil {
+		klog.Errorf("Failed to get pod selector for %s(%s): %v", gvk, object.GetName(), err)
+		d.EventRecorder.Event(object, corev1.EventTypeWarning, events.EventReasonGetPodSelectorFailed, err.Error())
+		return nil
+	}
+
+	// An empty selector matches every Pod in the namespace, so it must not be stored.
+	if selector == nil || (len(selector.MatchLabels) == 0 && len(selector.MatchExpressions) == 0) {
+		return nil
+	}
+	return selector
 }
 
 // enqueueResourceTemplateForPolicyChange enqueues a resource template key for reconciliation in response to a

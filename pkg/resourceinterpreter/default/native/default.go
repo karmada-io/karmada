@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -34,6 +35,7 @@ import (
 // for interpreting common resource.
 type DefaultInterpreter struct {
 	replicaHandlers         map[schema.GroupVersionKind]replicaInterpreter
+	podSelectorHandlers     map[schema.GroupVersionKind]podSelectorInterpreter
 	reviseReplicaHandlers   map[schema.GroupVersionKind]reviseReplicaInterpreter
 	retentionHandlers       map[schema.GroupVersionKind]retentionInterpreter
 	aggregateStatusHandlers map[schema.GroupVersionKind]aggregateStatusInterpreter
@@ -46,6 +48,7 @@ type DefaultInterpreter struct {
 func NewDefaultInterpreter() *DefaultInterpreter {
 	return &DefaultInterpreter{
 		replicaHandlers:         getAllDefaultReplicaInterpreter(),
+		podSelectorHandlers:     getAllDefaultPodSelectorInterpreter(),
 		reviseReplicaHandlers:   getAllDefaultReviseReplicaInterpreter(),
 		retentionHandlers:       getAllDefaultRetentionInterpreter(),
 		aggregateStatusHandlers: getAllDefaultAggregateStatusInterpreter(),
@@ -57,34 +60,28 @@ func NewDefaultInterpreter() *DefaultInterpreter {
 
 // HookEnabled tells if any hook exist for specific resource type and operation type.
 func (e *DefaultInterpreter) HookEnabled(kind schema.GroupVersionKind, operationType configv1alpha1.InterpreterOperation) bool {
+	var exist bool
 	switch operationType {
 	case configv1alpha1.InterpreterOperationInterpretReplica:
-		if _, exist := e.replicaHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.replicaHandlers[kind]
+	case configv1alpha1.InterpreterOperationInterpretPodSelector:
+		_, exist = e.podSelectorHandlers[kind]
 	case configv1alpha1.InterpreterOperationReviseReplica:
-		if _, exist := e.reviseReplicaHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.reviseReplicaHandlers[kind]
 	case configv1alpha1.InterpreterOperationRetain:
-		if _, exist := e.retentionHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.retentionHandlers[kind]
 	case configv1alpha1.InterpreterOperationAggregateStatus:
-		if _, exist := e.aggregateStatusHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.aggregateStatusHandlers[kind]
 	case configv1alpha1.InterpreterOperationInterpretDependency:
-		if _, exist := e.dependenciesHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.dependenciesHandlers[kind]
 	case configv1alpha1.InterpreterOperationInterpretStatus:
-		return true
+		exist = true
 	case configv1alpha1.InterpreterOperationInterpretHealth:
-		if _, exist := e.healthHandlers[kind]; exist {
-			return true
-		}
+		_, exist = e.healthHandlers[kind]
 		// TODO(RainbowMango): more cases should be added here
+	}
+	if exist {
+		return true
 	}
 
 	klog.V(4).Infof("Default interpreter is not enabled for kind %q with operation %q.", kind, operationType)
@@ -114,6 +111,16 @@ func (e *DefaultInterpreter) ReviseReplica(object *unstructured.Unstructured, re
 // GetComponents returns the resource requirements for multiple components from the given object.
 func (e *DefaultInterpreter) GetComponents(_ *unstructured.Unstructured) ([]workv1alpha2.Component, error) {
 	return nil, errors.New("no plan to implement this method yet")
+}
+
+// GetPodSelector returns the label selector that identifies the Pods derived from the given object.
+func (e *DefaultInterpreter) GetPodSelector(object *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	handler, exist := e.podSelectorHandlers[object.GroupVersionKind()]
+	if !exist {
+		return nil, fmt.Errorf("default %s interpreter for %q not found", configv1alpha1.InterpreterOperationInterpretPodSelector, object.GroupVersionKind())
+	}
+	klog.V(4).Infof("Running operation %s for object: %v %s/%s with build-in interpreter.", configv1alpha1.InterpreterOperationInterpretPodSelector, object.GroupVersionKind(), object.GetNamespace(), object.GetName())
+	return handler(object)
 }
 
 // Retain returns the objects that based on the "desired" object but with values retained from the "observed" object.
