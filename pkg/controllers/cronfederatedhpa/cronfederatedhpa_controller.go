@@ -96,18 +96,28 @@ func (c *CronFHPAController) Reconcile(ctx context.Context, req controllerruntim
 
 	newRuleSets := sets.New[string]()
 	for _, rule := range cronFHPA.Spec.Rules {
-		if err = c.processCronRule(ctx, cronFHPA, rule); err != nil {
-			return controllerruntime.Result{}, err
-		}
 		newRuleSets.Insert(rule.Name)
 	}
 
-	// If rule is deleted, remove the rule executor from the handler
+	// If rule is deleted, stop its executor. The running executors, rather than the status, are used to find
+	// the deleted rules, because the status may be missing the history of a rule whose executor is running,
+	// e.g. when the status update failed after the executor started.
+	// This is done before processing the rules so that a failing rule cannot keep a deleted rule running.
+	for name := range c.CronHandler.RuleExecutorNames(req.NamespacedName.String()).Difference(newRuleSets) {
+		c.CronHandler.StopRuleExecutor(req.NamespacedName.String(), name)
+	}
+
+	for _, rule := range cronFHPA.Spec.Rules {
+		if err = c.processCronRule(ctx, cronFHPA, rule); err != nil {
+			return controllerruntime.Result{}, err
+		}
+	}
+
+	// If rule is deleted, remove its history from the status
 	for name := range origRuleSets {
 		if newRuleSets.Has(name) {
 			continue
 		}
-		c.CronHandler.StopRuleExecutor(req.NamespacedName.String(), name)
 		if err = c.removeCronFHPAHistory(ctx, cronFHPA, name); err != nil {
 			return controllerruntime.Result{}, err
 		}
@@ -130,14 +140,21 @@ func (c *CronFHPAController) SetupWithManager(mgr controllerruntime.Manager) err
 // processCronRule processes the cron rule
 func (c *CronFHPAController) processCronRule(ctx context.Context, cronFHPA *autoscalingv1alpha1.CronFederatedHPA, rule autoscalingv1alpha1.CronFederatedHPARule) error {
 	cronFHPAKey := helper.GetCronFederatedHPAKey(cronFHPA)
+	needCreateExecutor := true
 	if ruleOld, exists := c.CronHandler.RuleCronExecutorExists(cronFHPAKey, rule.Name); exists {
 		if equality.Semantic.DeepEqual(ruleOld, rule) {
-			return nil
+			if executionHistoryExists(cronFHPA, rule.Name) {
+				return nil
+			}
+			// The executor is running but its history is missing in the status, e.g. the status update failed
+			// in the previous reconciliation. Keep the executor and only repair the history.
+			needCreateExecutor = false
+		} else {
+			c.CronHandler.StopRuleExecutor(cronFHPAKey, rule.Name)
 		}
-		c.CronHandler.StopRuleExecutor(cronFHPAKey, rule.Name)
 	}
 
-	if !helper.IsCronFederatedHPARuleSuspend(rule) {
+	if needCreateExecutor && !helper.IsCronFederatedHPARuleSuspend(rule) {
 		if err := c.CronHandler.CreateCronJobForExecutor(cronFHPA, rule); err != nil {
 			c.EventRecorder.Event(cronFHPA, corev1.EventTypeWarning, "StartRuleFailed", err.Error())
 			klog.ErrorS(err, "Fail to start cron for CronFederatedHPA rule", "cronFederatedHPA", cronFHPAKey, "rule", rule.Name)
@@ -150,6 +167,16 @@ func (c *CronFHPAController) processCronRule(ctx context.Context, cronFHPA *auto
 		return err
 	}
 	return nil
+}
+
+// executionHistoryExists checks if the status of the CronFederatedHPA contains the history of the rule
+func executionHistoryExists(cronFHPA *autoscalingv1alpha1.CronFederatedHPA, ruleName string) bool {
+	for _, history := range cronFHPA.Status.ExecutionHistories {
+		if history.RuleName == ruleName {
+			return true
+		}
+	}
+	return false
 }
 
 // updateRuleHistory updates the rule history
