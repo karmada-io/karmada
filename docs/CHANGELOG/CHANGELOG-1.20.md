@@ -2,9 +2,9 @@
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 **Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
 
-- [v1.20.0-beta.0](#v1200-beta0)
-  - [Downloads for v1.20.0-beta.0](#downloads-for-v1200-beta0)
-  - [Changelog since v1.20.0-alpha.1](#changelog-since-v1200-alpha1)
+- [v1.20.0-rc.0](#v1200-rc0)
+  - [Downloads for v1.20.0-rc.0](#downloads-for-v1200-rc0)
+  - [Changelog since v1.20.0-beta.0](#changelog-since-v1200-beta0)
   - [Urgent Update Notes](#urgent-update-notes)
   - [Changes by Kind](#changes-by-kind)
     - [API Changes](#api-changes)
@@ -17,9 +17,9 @@
     - [Helm Charts](#helm-charts)
     - [Instrumentation](#instrumentation)
     - [Performance](#performance)
-- [v1.20.0-alpha.1](#v1200-alpha1)
-  - [Downloads for v1.20.0-alpha.1](#downloads-for-v1200-alpha1)
-  - [Changelog since v1.20.0-alpha.0](#changelog-since-v1200-alpha0)
+- [v1.20.0-beta.0](#v1200-beta0)
+  - [Downloads for v1.20.0-beta.0](#downloads-for-v1200-beta0)
+  - [Changelog since v1.20.0-alpha.1](#changelog-since-v1200-alpha1)
   - [Urgent Update Notes](#urgent-update-notes-1)
   - [Changes by Kind](#changes-by-kind-1)
     - [API Changes](#api-changes-1)
@@ -32,8 +32,70 @@
     - [Helm Charts](#helm-charts-1)
     - [Instrumentation](#instrumentation-1)
     - [Performance](#performance-1)
+- [v1.20.0-alpha.1](#v1200-alpha1)
+  - [Downloads for v1.20.0-alpha.1](#downloads-for-v1200-alpha1)
+  - [Changelog since v1.20.0-alpha.0](#changelog-since-v1200-alpha0)
+  - [Urgent Update Notes](#urgent-update-notes-2)
+  - [Changes by Kind](#changes-by-kind-2)
+    - [API Changes](#api-changes-2)
+    - [Features & Enhancements](#features--enhancements-2)
+    - [Deprecation](#deprecation-2)
+    - [Bug Fixes](#bug-fixes-2)
+    - [Security](#security-2)
+  - [Other](#other-2)
+    - [Dependencies](#dependencies-2)
+    - [Helm Charts](#helm-charts-2)
+    - [Instrumentation](#instrumentation-2)
+    - [Performance](#performance-2)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# v1.20.0-rc.0
+## Downloads for v1.20.0-rc.0
+
+Download v1.20.0-rc.0 from the [v1.20.0-rc.0 release page](https://github.com/karmada-io/karmada/releases/tag/v1.20.0-rc.0).
+
+## Changelog since v1.20.0-beta.0
+
+## Urgent Update Notes
+None.
+
+## Changes by Kind
+
+### API Changes
+None.
+
+### Features & Enhancements
+None.
+
+### Deprecation
+None.
+
+### Bug Fixes
+- `karmada-scheduler`: Fixed the handling of insufficient cluster capacity so that bindings are marked as unschedulable and enter the unschedulable queue when priority-based scheduling is enabled. ([#8024](https://github.com/karmada-io/karmada/pull/8024), @asarj)
+- `karmada-search`: Fixed the verb labels for proxied LIST requests in request count and latency metrics, which previously reported them as GET requests. ([#7985](https://github.com/karmada-io/karmada/pull/7985), @xiangji2333)
+- `karmada-search`: Corrected the scope labels for proxied requests. ([#7985](https://github.com/karmada-io/karmada/pull/7985), @xiangji2333)
+- `karmada-controller-manager`: Fixed Ingress dependency propagation when a `spec.tls` entry omits `secretName`. ([#8029](https://github.com/karmada-io/karmada/pull/8029), @lbarrosby)
+
+### Security
+None.
+
+## Other
+
+### Dependencies
+- `Karmada`: Upgraded the Alpine base image from `alpine:3.24.2` to `alpine:3.24.4` to address security concerns. ([#8016](https://github.com/karmada-io/karmada/pull/8016), [#8068](https://github.com/karmada-io/karmada/pull/8068), @dependabot)
+
+### Helm Charts
+- `Helm chart`: Added the opt-in `certs.auto.provisionOnUpgrade` option to provision certificates when enabling Karmada as a subchart during an upgrade. ([#7930](https://github.com/karmada-io/karmada/pull/7930), @brenth-monad)
+- `Helm chart`: Registered the `FederatedHPA` and `CronFederatedHPA` validating webhooks so that invalid objects are rejected. ([#8014](https://github.com/karmada-io/karmada/pull/8014), @AarohiSharma5)
+- `Helm chart`: Updated the default `kube-apiserver` and `kube-controller-manager` images from v1.36.2 to v1.37.1 and the default etcd image from `3.6.8-0` to `3.7.0-0`. ([#8025](https://github.com/karmada-io/karmada/pull/8025), @AarohiSharma5)
+- `Helm chart`: Fixed bootstrapping of new internal etcd installations when `etcd.internal.replicaCount` is greater than 1. Existing StatefulSets using `OrderedReady` cannot switch to `Parallel` in place because `podManagementPolicy` is immutable; growing a running single-member cluster remains unsupported. ([#8086](https://github.com/karmada-io/karmada/pull/8086), @brenth-monad)
+
+### Instrumentation
+None.
+
+### Performance
+- `karmada-search`: Streamed JSON encoding for LIST responses served by the cache proxy instead of buffering the entire encoded list. ([#8021](https://github.com/karmada-io/karmada/pull/8021), @xiangji2333)
 
 # v1.20.0-beta.0
 ## Downloads for v1.20.0-beta.0
