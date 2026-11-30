@@ -198,6 +198,7 @@ func NewCmdRegister(parentCommand string) *cobra.Command {
 	flags.Int32Var(&opts.CertExpirationSeconds, "cert-expiration-seconds", DefaultCertExpirationSeconds, "The expiration time of certificate.")
 	flags.BoolVar(&opts.DryRun, "dry-run", false, "Run the command in dry-run mode, without making any server requests.")
 	flags.StringVar(&opts.ProxyServerAddress, "proxy-server-address", "", "Address of the proxy server that is used to proxy to the cluster.")
+	flags.StringSliceVar(&opts.ReportSecrets, "report-secrets", []string{karmadautil.KubeCredentials, karmadautil.KubeImpersonator}, "The secrets that karmada-agent is allowed to report to the Karmada control plane during registering. Valid values are 'KubeCredentials', 'KubeImpersonator' and 'None'. e.g 'KubeCredentials,KubeImpersonator' or 'None'.")
 
 	return cmd
 }
@@ -252,6 +253,9 @@ type CommandRegisterOption struct {
 
 	// ProxyServerAddress holds the proxy server address that is used to proxy to the cluster.
 	ProxyServerAddress string
+
+	// ReportSecrets specifies the secrets that karmada-agent is allowed to report to the Karmada control plane.
+	ReportSecrets []string
 
 	memberClusterEndpoint string
 	memberClusterClient   *kubeclient.Clientset
@@ -310,6 +314,18 @@ func (o *CommandRegisterOption) Validate() error {
 
 	if !o.BootstrapToken.UnsafeSkipCAVerification && len(o.BootstrapToken.CACertHashes) == 0 {
 		return fmt.Errorf("need to verify CACertHashes, or set --discovery-token-unsafe-skip-ca-verification=true")
+	}
+
+	for _, s := range o.ReportSecrets {
+		switch s {
+		case karmadautil.KubeCredentials, karmadautil.KubeImpersonator:
+		case karmadautil.None:
+			if len(o.ReportSecrets) > 1 {
+				return fmt.Errorf("invalid --report-secrets: 'None' cannot be combined with other values")
+			}
+		default:
+			return fmt.Errorf("invalid --report-secrets value %q, valid values are 'KubeCredentials', 'KubeImpersonator' and 'None'", s)
+		}
 	}
 
 	return nil
@@ -1039,6 +1055,7 @@ func (o *CommandRegisterOption) makeKarmadaAgentDeployment() *appsv1.Deployment 
 					fmt.Sprintf("--proxy-server-address=%s", o.ProxyServerAddress),
 					fmt.Sprintf("--leader-elect-resource-namespace=%s", o.Namespace),
 					fmt.Sprintf("--cluster-namespace=%s", o.ClusterNamespace),
+					fmt.Sprintf("--report-secrets=%s", strings.Join(o.ReportSecrets, ",")),
 					"--cluster-status-update-frequency=10s",
 					"--metrics-bind-address=:8080",
 					"--health-probe-bind-address=0.0.0.0:10357",
