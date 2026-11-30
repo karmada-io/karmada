@@ -22,6 +22,8 @@ package cache
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -82,6 +84,38 @@ func NewSnapshot(pods []*corev1.Pod, nodes []*corev1.Node) *Snapshot {
 	s.havePodsWithRequiredAntiAffinityNodeInfoList = havePodsWithRequiredAntiAffinityNodeInfoList
 	s.usedPVCSet = createUsedPVCSet(pods)
 
+	return s
+}
+
+// CloneNodes clones the node infos for simulation. Node, PodInfo/Pod, and image
+// data remain shared and must not be modified.
+func (s *Snapshot) CloneNodes() map[string]*framework.NodeInfo {
+	nodes := make(map[string]*framework.NodeInfo, len(s.nodeInfoMap))
+	for name, nodeInfo := range s.nodeInfoMap {
+		nodes[name] = nodeInfo.Clone()
+	}
+	return nodes
+}
+
+// NewFromNodeInfoMap builds a snapshot sharing the supplied map and node infos.
+// Entries must contain valid Nodes, as in a cache snapshot. Rebuild the snapshot
+// after changing Pods to refresh the affinity lists and PVC usage.
+func NewFromNodeInfoMap(nodeInfoMap map[string]*framework.NodeInfo) *Snapshot {
+	s := NewEmptySnapshot()
+	s.nodeInfoMap = nodeInfoMap
+	for _, name := range slices.Sorted(maps.Keys(nodeInfoMap)) {
+		nodeInfo := nodeInfoMap[name]
+		s.nodeInfoList = append(s.nodeInfoList, nodeInfo)
+		if len(nodeInfo.PodsWithAffinity) > 0 {
+			s.havePodsWithAffinityNodeInfoList = append(s.havePodsWithAffinityNodeInfoList, nodeInfo)
+		}
+		if len(nodeInfo.PodsWithRequiredAntiAffinity) > 0 {
+			s.havePodsWithRequiredAntiAffinityNodeInfoList = append(s.havePodsWithRequiredAntiAffinityNodeInfoList, nodeInfo)
+		}
+		for key := range nodeInfo.PVCRefCounts {
+			s.usedPVCSet.Insert(key)
+		}
+	}
 	return s
 }
 
