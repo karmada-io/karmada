@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sort"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/scheduler/core/spreadconstraint"
@@ -74,7 +75,14 @@ func getStaticWeightInfoList(clusters []spreadconstraint.ClusterDetailInfo, weig
 // dynamicDivideReplicas assigns a total number of replicas to the selected clusters by preference according to the resource.
 func dynamicDivideReplicas(state *assignState) ([]workv1alpha2.TargetCluster, error) {
 	if state.availableReplicas < state.targetReplicas {
-		return nil, &framework.UnschedulableError{Message: fmt.Sprintf("Clusters available replicas %d are not enough to schedule.", state.availableReplicas)}
+		candidates := make([]*clusterv1alpha1.Cluster, len(state.candidates))
+		for i, candidate := range state.candidates {
+			candidates[i] = candidate.Cluster
+		}
+		return nil, &framework.InsufficientCapacityError{
+			Message:           fmt.Sprintf("Clusters available replicas %d are not enough to schedule.", state.availableReplicas),
+			CandidateClusters: candidates,
+		}
 	}
 
 	switch state.strategyType {

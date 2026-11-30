@@ -941,13 +941,13 @@ func Test_assignByDuplicatedStrategy(t *testing.T) {
 	}
 }
 
-// Test_assignByDynamicStrategy_UnschedulableErrorPreserved verifies that when
-// assignByDynamicStrategy returns an error originating from an UnschedulableError,
+// Test_assignByDynamicStrategy_InsufficientCapacityErrorPreserved verifies that when
+// assignByDynamicStrategy returns an error originating from an InsufficientCapacityError,
 // the error type is preserved through fmt.Errorf wrapping so that callers can
 // detect it via errors.As.
-func Test_assignByDynamicStrategy_UnschedulableErrorPreserved(t *testing.T) {
+func Test_assignByDynamicStrategy_InsufficientCapacityErrorPreserved(t *testing.T) {
 	// Set up a state where available replicas (3) < requested replicas (10),
-	// which triggers UnschedulableError in dynamicDivideReplicas.
+	// which triggers InsufficientCapacityError in dynamicDivideReplicas.
 	candidates := []spreadconstraint.ClusterDetailInfo{
 		{
 			Name: ClusterMember1,
@@ -973,8 +973,8 @@ func Test_assignByDynamicStrategy_UnschedulableErrorPreserved(t *testing.T) {
 		t.Fatal("assignByDynamicStrategy() expected error, got nil")
 	}
 
-	var unschedulableErr *framework.UnschedulableError
-	if !errors.As(err, &unschedulableErr) {
-		t.Errorf("assignByDynamicStrategy() error type not preserved: errors.As(*UnschedulableError) = false, error = %v", err)
+	var capacityErr *framework.InsufficientCapacityError
+	if !errors.As(err, &capacityErr) {
+		t.Errorf("assignByDynamicStrategy() error type not preserved: errors.As(*InsufficientCapacityError) = false, error = %v", err)
 	}
 }

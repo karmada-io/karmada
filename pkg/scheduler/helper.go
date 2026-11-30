@@ -115,9 +115,8 @@ func getConditionByError(err error) (metav1.Condition, bool) {
 		return util.NewCondition(workv1alpha2.Scheduled, workv1alpha2.BindingReasonSuccess, successfulSchedulingMessage, metav1.ConditionTrue), true
 	}
 
-	var unschedulableErr *framework.UnschedulableError
 	var insufficientCapacityErr *framework.InsufficientCapacityError
-	if errors.As(err, &unschedulableErr) || errors.As(err, &insufficientCapacityErr) {
+	if errors.As(err, &insufficientCapacityErr) {
 		return util.NewCondition(workv1alpha2.Scheduled, workv1alpha2.BindingReasonUnschedulable, err.Error(), metav1.ConditionFalse), false
 	}
 

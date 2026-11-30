@@ -2631,18 +2631,6 @@ func TestHandleErr(t *testing.T) {
 			expectPushBackoff: true,
 		},
 		{
-			name:                    "bare UnschedulableError calls PushUnschedulableIfNotPresent",
-			err:                     &framework.UnschedulableError{Message: "insufficient replicas"},
-			expectPushUnschedulable: true,
-		},
-		{
-			name: "wrapped UnschedulableError calls PushUnschedulableIfNotPresent",
-			err: fmt.Errorf("failed to assign replicas: %w",
-				fmt.Errorf("failed to scale up: %w",
-					&framework.UnschedulableError{Message: "insufficient replicas"})),
-			expectPushUnschedulable: true,
-		},
-		{
 			name:                    "bare InsufficientCapacityError calls PushUnschedulableIfNotPresent",
 			err:                     &framework.InsufficientCapacityError{Message: "insufficient cluster capacity"},
 			expectPushUnschedulable: true,

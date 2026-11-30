@@ -130,7 +130,14 @@ func assignWorkloadReplicas(clusters []spreadconstraint.ClusterDetailInfo, spec 
 		}
 
 		if remaining > 0 {
-			return nil, &framework.UnschedulableError{Message: "Clusters available replicas are not enough to schedule."}
+			candidates := make([]*clusterv1alpha1.Cluster, len(clusters))
+			for i, cluster := range clusters {
+				candidates[i] = cluster.Cluster
+			}
+			return nil, &framework.InsufficientCapacityError{
+				Message:           "Clusters available replicas are not enough to schedule.",
+				CandidateClusters: candidates,
+			}
 		}
 		return finalResults, nil
 	}
