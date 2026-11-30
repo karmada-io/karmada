@@ -2,30 +2,36 @@
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 **Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
 
-- [v1.18.4](#v1184)
-  - [Downloads for v1.18.4](#downloads-for-v1184)
-  - [Changelog since v1.18.3](#changelog-since-v1183)
+- [v1.18.5](#v1185)
+  - [Downloads for v1.18.5](#downloads-for-v1185)
+  - [Changelog since v1.18.4](#changelog-since-v1184)
     - [Changes by Kind](#changes-by-kind)
       - [Bug Fixes](#bug-fixes)
       - [Others](#others)
-- [v1.18.3](#v1183)
-  - [Downloads for v1.18.3](#downloads-for-v1183)
-  - [Changelog since v1.18.2](#changelog-since-v1182)
+- [v1.18.4](#v1184)
+  - [Downloads for v1.18.4](#downloads-for-v1184)
+  - [Changelog since v1.18.3](#changelog-since-v1183)
     - [Changes by Kind](#changes-by-kind-1)
       - [Bug Fixes](#bug-fixes-1)
       - [Others](#others-1)
-- [v1.18.2](#v1182)
-  - [Downloads for v1.18.2](#downloads-for-v1182)
-  - [Changelog since v1.18.1](#changelog-since-v1181)
+- [v1.18.3](#v1183)
+  - [Downloads for v1.18.3](#downloads-for-v1183)
+  - [Changelog since v1.18.2](#changelog-since-v1182)
     - [Changes by Kind](#changes-by-kind-2)
       - [Bug Fixes](#bug-fixes-2)
       - [Others](#others-2)
-- [v1.18.1](#v1181)
-  - [Downloads for v1.18.1](#downloads-for-v1181)
-  - [Changelog since v1.18.0](#changelog-since-v1180)
+- [v1.18.2](#v1182)
+  - [Downloads for v1.18.2](#downloads-for-v1182)
+  - [Changelog since v1.18.1](#changelog-since-v1181)
     - [Changes by Kind](#changes-by-kind-3)
       - [Bug Fixes](#bug-fixes-3)
       - [Others](#others-3)
+- [v1.18.1](#v1181)
+  - [Downloads for v1.18.1](#downloads-for-v1181)
+  - [Changelog since v1.18.0](#changelog-since-v1180)
+    - [Changes by Kind](#changes-by-kind-4)
+      - [Bug Fixes](#bug-fixes-4)
+      - [Others](#others-4)
 - [v1.18.0](#v1180)
   - [Downloads for v1.18.0](#downloads-for-v1180)
   - [Urgent Update Notes](#urgent-update-notes)
@@ -36,7 +42,7 @@
     - [API Changes](#api-changes)
     - [Features & Enhancements](#features--enhancements)
     - [Deprecation](#deprecation)
-    - [Bug Fixes](#bug-fixes-4)
+    - [Bug Fixes](#bug-fixes-5)
     - [Security](#security)
   - [Other](#other)
     - [Dependencies](#dependencies)
@@ -48,11 +54,11 @@
   - [Downloads for v1.18.0-rc.0](#downloads-for-v1180-rc0)
   - [Changelog since v1.18.0-beta.0](#changelog-since-v1180-beta0)
   - [Urgent Update Notes](#urgent-update-notes-1)
-  - [Changes by Kind](#changes-by-kind-4)
+  - [Changes by Kind](#changes-by-kind-5)
     - [API Changes](#api-changes-1)
     - [Features & Enhancements](#features--enhancements-1)
     - [Deprecation](#deprecation-1)
-    - [Bug Fixes](#bug-fixes-5)
+    - [Bug Fixes](#bug-fixes-6)
     - [Security](#security-1)
   - [Other](#other-1)
     - [Dependencies](#dependencies-1)
@@ -63,11 +69,11 @@
   - [Downloads for v1.18.0-beta.0](#downloads-for-v1180-beta0)
   - [Changelog since v1.18.0-alpha.2](#changelog-since-v1180-alpha2)
   - [Urgent Update Notes](#urgent-update-notes-2)
-  - [Changes by Kind](#changes-by-kind-5)
+  - [Changes by Kind](#changes-by-kind-6)
     - [API Changes](#api-changes-2)
     - [Features & Enhancements](#features--enhancements-2)
     - [Deprecation](#deprecation-2)
-    - [Bug Fixes](#bug-fixes-6)
+    - [Bug Fixes](#bug-fixes-7)
     - [Security](#security-2)
   - [Other](#other-2)
     - [Dependencies](#dependencies-2)
@@ -78,11 +84,11 @@
   - [Downloads for v1.18.0-alpha.2](#downloads-for-v1180-alpha2)
   - [Changelog since v1.18.0-alpha.1](#changelog-since-v1180-alpha1)
   - [Urgent Update Notes](#urgent-update-notes-3)
-  - [Changes by Kind](#changes-by-kind-6)
+  - [Changes by Kind](#changes-by-kind-7)
     - [API Changes](#api-changes-3)
     - [Features & Enhancements](#features--enhancements-3)
     - [Deprecation](#deprecation-3)
-    - [Bug Fixes](#bug-fixes-7)
+    - [Bug Fixes](#bug-fixes-8)
     - [Security](#security-3)
   - [Other](#other-3)
     - [Dependencies](#dependencies-3)
@@ -93,11 +99,11 @@
   - [Downloads for v1.18.0-alpha.1](#downloads-for-v1180-alpha1)
   - [Changelog since v1.18.0-alpha.0](#changelog-since-v1180-alpha0)
   - [Urgent Update Notes](#urgent-update-notes-4)
-  - [Changes by Kind](#changes-by-kind-7)
+  - [Changes by Kind](#changes-by-kind-8)
     - [API Changes](#api-changes-4)
     - [Features & Enhancements](#features--enhancements-4)
     - [Deprecation](#deprecation-4)
-    - [Bug Fixes](#bug-fixes-8)
+    - [Bug Fixes](#bug-fixes-9)
     - [Security](#security-4)
   - [Other](#other-4)
     - [Dependencies](#dependencies-4)
@@ -106,6 +112,23 @@
     - [Performance](#performance-4)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# v1.18.5
+## Downloads for v1.18.5
+
+Download v1.18.5 from the [v1.18.5 release page](https://github.com/karmada-io/karmada/releases/tag/v1.18.5).
+
+## Changelog since v1.18.4
+
+### Changes by Kind
+
+#### Bug Fixes
+- `karmada-search`: Fixed request count and latency metrics that reported proxied `LIST` requests as `GET`. ([#8081](https://github.com/karmada-io/karmada/pull/8081), @karmada-bot)
+- `karmada-search`: Corrected the scope labels for proxied requests in request metrics. ([#8081](https://github.com/karmada-io/karmada/pull/8081), @karmada-bot)
+
+#### Others
+- `Karmada`: Removed the workflow for publishing images to Huawei Cloud SWR (`swr.ap-southeast-1.myhuaweicloud.com/karmada`). Pull images for this release from Docker Hub (`docker.io/karmada`) instead. ([#8007](https://github.com/karmada-io/karmada/pull/8007), @RainbowMango)
+- `Karmada`: Upgraded the Alpine base image from `alpine:3.24.2` to `alpine:3.24.4` to address security concerns. ([#8018](https://github.com/karmada-io/karmada/pull/8018), [#8071](https://github.com/karmada-io/karmada/pull/8071), @dependabot)
 
 # v1.18.4
 ## Downloads for v1.18.4

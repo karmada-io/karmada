@@ -2,12 +2,18 @@
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 **Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
 
-- [v1.19.1](#v1191)
-  - [Downloads for v1.19.1](#downloads-for-v1191)
-  - [Changelog since v1.19.0](#changelog-since-v1190)
+- [v1.19.2](#v1192)
+  - [Downloads for v1.19.2](#downloads-for-v1192)
+  - [Changelog since v1.19.1](#changelog-since-v1191)
     - [Changes by Kind](#changes-by-kind)
     - [Bug Fixes](#bug-fixes)
     - [Others](#others)
+- [v1.19.1](#v1191)
+  - [Downloads for v1.19.1](#downloads-for-v1191)
+  - [Changelog since v1.19.0](#changelog-since-v1190)
+    - [Changes by Kind](#changes-by-kind-1)
+    - [Bug Fixes](#bug-fixes-1)
+    - [Others](#others-1)
 - [v1.19.0](#v1190)
   - [Downloads for v1.19.0](#downloads-for-v1190)
   - [Urgent Update Notes](#urgent-update-notes)
@@ -20,7 +26,7 @@
     - [API Changes](#api-changes)
     - [Features & Enhancements](#features--enhancements)
     - [Deprecation](#deprecation)
-    - [Bug Fixes](#bug-fixes-1)
+    - [Bug Fixes](#bug-fixes-2)
     - [Security](#security)
   - [Other](#other)
     - [Dependencies](#dependencies)
@@ -32,11 +38,11 @@
   - [Downloads for v1.19.0-rc.0](#downloads-for-v1190-rc0)
   - [Changelog since v1.19.0-beta.0](#changelog-since-v1190-beta0)
   - [Urgent Update Notes](#urgent-update-notes-1)
-  - [Changes by Kind](#changes-by-kind-1)
+  - [Changes by Kind](#changes-by-kind-2)
     - [API Changes](#api-changes-1)
     - [Features & Enhancements](#features--enhancements-1)
     - [Deprecation](#deprecation-1)
-    - [Bug Fixes](#bug-fixes-2)
+    - [Bug Fixes](#bug-fixes-3)
     - [Security](#security-1)
   - [Other](#other-1)
     - [Dependencies](#dependencies-1)
@@ -47,11 +53,11 @@
   - [Downloads for v1.19.0-beta.0](#downloads-for-v1190-beta0)
   - [Changelog since v1.19.0-alpha.1](#changelog-since-v1190-alpha1)
   - [Urgent Update Notes](#urgent-update-notes-2)
-  - [Changes by Kind](#changes-by-kind-2)
+  - [Changes by Kind](#changes-by-kind-3)
     - [API Changes](#api-changes-2)
     - [Features & Enhancements](#features--enhancements-2)
     - [Deprecation](#deprecation-2)
-    - [Bug Fixes](#bug-fixes-3)
+    - [Bug Fixes](#bug-fixes-4)
     - [Security](#security-2)
   - [Other](#other-2)
     - [Dependencies](#dependencies-2)
@@ -62,11 +68,11 @@
   - [Downloads for v1.19.0-alpha.1](#downloads-for-v1190-alpha1)
   - [Changelog since v1.19.0-alpha.0](#changelog-since-v1190-alpha0)
   - [Urgent Update Notes](#urgent-update-notes-3)
-  - [Changes by Kind](#changes-by-kind-3)
+  - [Changes by Kind](#changes-by-kind-4)
     - [API Changes](#api-changes-3)
     - [Features & Enhancements](#features--enhancements-3)
     - [Deprecation](#deprecation-3)
-    - [Bug Fixes](#bug-fixes-4)
+    - [Bug Fixes](#bug-fixes-5)
     - [Security](#security-3)
   - [Other](#other-3)
     - [Dependencies](#dependencies-3)
@@ -75,6 +81,23 @@
     - [Performance](#performance-3)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# v1.19.2
+## Downloads for v1.19.2
+
+Download v1.19.2 from the [v1.19.2 release page](https://github.com/karmada-io/karmada/releases/tag/v1.19.2).
+
+## Changelog since v1.19.1
+
+### Changes by Kind
+
+### Bug Fixes
+- `karmada-search`: Fixed request count and latency metrics that reported proxied `LIST` requests as `GET`. ([#8082](https://github.com/karmada-io/karmada/pull/8082), @karmada-bot)
+- `karmada-search`: Corrected the scope labels for proxied requests in request metrics. ([#8082](https://github.com/karmada-io/karmada/pull/8082), @karmada-bot)
+
+### Others
+- `Karmada`: Removed the workflow for publishing images to Huawei Cloud SWR (`swr.ap-southeast-1.myhuaweicloud.com/karmada`). Pull images for this release from Docker Hub (`docker.io/karmada`) instead. ([#8008](https://github.com/karmada-io/karmada/pull/8008), @RainbowMango)
+- `Karmada`: Upgraded the Alpine base image from `alpine:3.24.2` to `alpine:3.24.4` to address security concerns. ([#8019](https://github.com/karmada-io/karmada/pull/8019), [#8072](https://github.com/karmada-io/karmada/pull/8072), @dependabot)
 
 # v1.19.1
 ## Downloads for v1.19.1
