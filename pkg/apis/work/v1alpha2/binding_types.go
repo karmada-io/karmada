@@ -97,6 +97,28 @@ type ResourceBindingSpec struct {
 	// +optional
 	Components []Component `json:"components,omitempty"`
 
+	// PodSelector is the label selector that identifies the Pods derived from
+	// the referenced workload in member clusters.
+	//
+	// It is used to locate the Pods of the binding, for example, when the
+	// scheduler evaluates the binding as a preemption victim. The Pods are
+	// looked up in the namespace of the binding.
+	//
+	// It only applies to workloads with a single pod template (e.g. Deployment),
+	// that is, workloads described by the Replicas and ReplicaRequirements fields.
+	// It is discovered by the 'InterpretPodSelector' operation of the resource
+	// interpreter. Workloads with multiple pod templates declare the selector
+	// on each entry of Components instead.
+	//
+	// If not set, the Pods of the binding cannot be located. The binding is
+	// still scheduled as usual and may still preempt other bindings, but it is
+	// never selected as a preemption victim.
+	//
+	// It is only populated when the PriorityBasedPreemptiveScheduling feature
+	// gate is enabled.
+	// +optional
+	PodSelector *metav1.LabelSelector `json:"podSelector,omitempty"`
+
 	// Clusters represents target member clusters where the resource to be deployed.
 	// +optional
 	Clusters []TargetCluster `json:"clusters,omitempty"`
