@@ -53,6 +53,41 @@ func ValidatePropagationSpec(spec policyv1alpha1.PropagationSpec, policyNamespac
 	return allErrs
 }
 
+// ValidatePropagationSpecUpdate validates a PropagationSpec on update.
+// Label selector errors that the old spec already had are ignored, so that a policy stored before its label
+// selectors were validated can still be updated, e.g. to remove its finalizer when it is being deleted.
+// Such errors are still reported once the invalid label selector is changed.
+func ValidatePropagationSpecUpdate(newSpec, oldSpec policyv1alpha1.PropagationSpec, policyNamespace string) field.ErrorList {
+	allErrs := ValidatePropagationSpec(newSpec, policyNamespace)
+	if len(allErrs) == 0 {
+		return nil
+	}
+	return ignorePreexistingLabelSelectorErrors(allErrs, ValidatePropagationSpec(oldSpec, policyNamespace))
+}
+
+// ignorePreexistingLabelSelectorErrors removes the label selector errors in errs that also exist in oldErrs.
+func ignorePreexistingLabelSelectorErrors(errs, oldErrs field.ErrorList) field.ErrorList {
+	preexisting := sets.New[string]()
+	for _, err := range oldErrs {
+		if isLabelSelectorError(err) {
+			preexisting.Insert(err.Error())
+		}
+	}
+
+	var allErrs field.ErrorList
+	for _, err := range errs {
+		if isLabelSelectorError(err) && preexisting.Has(err.Error()) {
+			continue
+		}
+		allErrs = append(allErrs, err)
+	}
+	return allErrs
+}
+
+func isLabelSelectorError(err *field.Error) bool {
+	return strings.Contains(err.Field, ".labelSelector")
+}
+
 // validateResourceSelectors validates ResourceSelectors before creation or update.
 func validateResourceSelectors(selectors []policyv1alpha1.ResourceSelector, policyNamespace string, fldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList

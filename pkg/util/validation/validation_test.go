@@ -1861,3 +1861,78 @@ func TestValidateClusterAffinityLabelSelector(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePropagationSpecUpdate(t *testing.T) {
+	selector := func(operator metav1.LabelSelectorOperator) *metav1.LabelSelector {
+		return &metav1.LabelSelector{
+			MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: operator, Values: []string{"nginx"}},
+			},
+		}
+	}
+	resourceSelector := func(namespace string, labelSelector *metav1.LabelSelector) policyv1alpha1.ResourceSelector {
+		return policyv1alpha1.ResourceSelector{APIVersion: "apps/v1", Kind: "Deployment", Namespace: namespace, LabelSelector: labelSelector}
+	}
+	spec := func(clusterAffinitySelector *metav1.LabelSelector, selectors ...policyv1alpha1.ResourceSelector) policyv1alpha1.PropagationSpec {
+		s := policyv1alpha1.PropagationSpec{ResourceSelectors: selectors}
+		if clusterAffinitySelector != nil {
+			s.Placement.ClusterAffinity = &policyv1alpha1.ClusterAffinity{LabelSelector: clusterAffinitySelector}
+		}
+		return s
+	}
+
+	tests := []struct {
+		name         string
+		oldSpec      policyv1alpha1.PropagationSpec
+		newSpec      policyv1alpha1.PropagationSpec
+		expectedErrs []string
+	}{
+		{
+			name:    "unchanged invalid resource selector label selector is allowed",
+			oldSpec: spec(nil, resourceSelector("default", selector("in"))),
+			newSpec: spec(nil, resourceSelector("default", selector("in"))),
+		},
+		{
+			name:    "unchanged invalid cluster affinity label selector is allowed",
+			oldSpec: spec(selector("in"), resourceSelector("default", nil)),
+			newSpec: spec(selector("in"), resourceSelector("default", nil)),
+		},
+		{
+			name:         "valid label selector changed to invalid is denied",
+			oldSpec:      spec(nil, resourceSelector("default", selector(metav1.LabelSelectorOpIn))),
+			newSpec:      spec(nil, resourceSelector("default", selector("in"))),
+			expectedErrs: []string{"spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:         "invalid label selector changed to another invalid label selector is denied",
+			oldSpec:      spec(nil, resourceSelector("default", selector("in"))),
+			newSpec:      spec(nil, resourceSelector("default", selector("notin"))),
+			expectedErrs: []string{"spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:    "new invalid label selector is denied even if an old one is invalid",
+			oldSpec: spec(nil, resourceSelector("default", selector("in"))),
+			newSpec: spec(nil,
+				resourceSelector("default", selector("in")),
+				resourceSelector("default", selector("in"))),
+			expectedErrs: []string{"spec.resourceSelectors[1].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:         "pre-existing errors other than label selector errors are still reported",
+			oldSpec:      spec(nil, resourceSelector("other", nil)),
+			newSpec:      spec(nil, resourceSelector("other", nil)),
+			expectedErrs: []string{"spec.resourceSelectors[0].namespace"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidatePropagationSpecUpdate(tt.newSpec, tt.oldSpec, "default")
+			var fields []string
+			for _, err := range errs {
+				fields = append(fields, err.Field)
+			}
+			assert.ElementsMatch(t, tt.expectedErrs, fields)
+		})
+	}
+}
