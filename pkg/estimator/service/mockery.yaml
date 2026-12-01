@@ -6,6 +6,7 @@ all: False
 
 # Custom template data configuration
 template-data:
+  unroll-variadic: true
   # Path to the boilerplate file containing license headers for generated code
   boilerplate-file: ../../../hack/boilerplate/boilerplate.go.txt
 
