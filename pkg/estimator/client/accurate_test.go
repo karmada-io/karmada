@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -55,6 +57,10 @@ func (f *fakeEstimatorClient) MaxAvailableComponentSets(_ context.Context, _ *pb
 
 func (f *fakeEstimatorClient) GetUnschedulableReplicas(_ context.Context, _ *pb.UnschedulableReplicasRequest, _ ...grpc.CallOption) (*pb.UnschedulableReplicasResponse, error) {
 	return nil, nil
+}
+
+func (f *fakeEstimatorClient) SelectVictims(_ context.Context, _ *pb.SelectVictimsRequest, _ ...grpc.CallOption) (*pb.SelectVictimsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "SelectVictims is not implemented by fakeEstimatorClient")
 }
 
 // compile-time check

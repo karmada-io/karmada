@@ -38,6 +38,7 @@ const (
 	Estimator_MaxAvailableReplicas_FullMethodName      = "/github.com.karmada_io.karmada.pkg.estimator.service.Estimator/MaxAvailableReplicas"
 	Estimator_MaxAvailableComponentSets_FullMethodName = "/github.com.karmada_io.karmada.pkg.estimator.service.Estimator/MaxAvailableComponentSets"
 	Estimator_GetUnschedulableReplicas_FullMethodName  = "/github.com.karmada_io.karmada.pkg.estimator.service.Estimator/GetUnschedulableReplicas"
+	Estimator_SelectVictims_FullMethodName             = "/github.com.karmada_io.karmada.pkg.estimator.service.Estimator/SelectVictims"
 )
 
 // EstimatorClient is the client API for Estimator service.
@@ -47,6 +48,9 @@ type EstimatorClient interface {
 	MaxAvailableReplicas(ctx context.Context, in *pb.MaxAvailableReplicasRequest, opts ...grpc.CallOption) (*pb.MaxAvailableReplicasResponse, error)
 	MaxAvailableComponentSets(ctx context.Context, in *pb.MaxAvailableComponentSetsRequest, opts ...grpc.CallOption) (*pb.MaxAvailableComponentSetsResponse, error)
 	GetUnschedulableReplicas(ctx context.Context, in *pb.UnschedulableReplicasRequest, opts ...grpc.CallOption) (*pb.UnschedulableReplicasResponse, error)
+	// SelectVictims evaluates the scheduler's ordered candidates and reports
+	// which bindings must be evicted to make the preemptor feasible.
+	SelectVictims(ctx context.Context, in *pb.SelectVictimsRequest, opts ...grpc.CallOption) (*pb.SelectVictimsResponse, error)
 }
 
 type estimatorClient struct {
@@ -87,6 +91,16 @@ func (c *estimatorClient) GetUnschedulableReplicas(ctx context.Context, in *pb.U
 	return out, nil
 }
 
+func (c *estimatorClient) SelectVictims(ctx context.Context, in *pb.SelectVictimsRequest, opts ...grpc.CallOption) (*pb.SelectVictimsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(pb.SelectVictimsResponse)
+	err := c.cc.Invoke(ctx, Estimator_SelectVictims_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EstimatorServer is the server API for Estimator service.
 // All implementations must embed UnimplementedEstimatorServer
 // for forward compatibility.
@@ -94,6 +108,9 @@ type EstimatorServer interface {
 	MaxAvailableReplicas(context.Context, *pb.MaxAvailableReplicasRequest) (*pb.MaxAvailableReplicasResponse, error)
 	MaxAvailableComponentSets(context.Context, *pb.MaxAvailableComponentSetsRequest) (*pb.MaxAvailableComponentSetsResponse, error)
 	GetUnschedulableReplicas(context.Context, *pb.UnschedulableReplicasRequest) (*pb.UnschedulableReplicasResponse, error)
+	// SelectVictims evaluates the scheduler's ordered candidates and reports
+	// which bindings must be evicted to make the preemptor feasible.
+	SelectVictims(context.Context, *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error)
 	mustEmbedUnimplementedEstimatorServer()
 }
 
@@ -112,6 +129,9 @@ func (UnimplementedEstimatorServer) MaxAvailableComponentSets(context.Context, *
 }
 func (UnimplementedEstimatorServer) GetUnschedulableReplicas(context.Context, *pb.UnschedulableReplicasRequest) (*pb.UnschedulableReplicasResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetUnschedulableReplicas not implemented")
+}
+func (UnimplementedEstimatorServer) SelectVictims(context.Context, *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SelectVictims not implemented")
 }
 func (UnimplementedEstimatorServer) mustEmbedUnimplementedEstimatorServer() {}
 func (UnimplementedEstimatorServer) testEmbeddedByValue()                   {}
@@ -188,6 +208,24 @@ func _Estimator_GetUnschedulableReplicas_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Estimator_SelectVictims_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(pb.SelectVictimsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EstimatorServer).SelectVictims(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Estimator_SelectVictims_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EstimatorServer).SelectVictims(ctx, req.(*pb.SelectVictimsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Estimator_ServiceDesc is the grpc.ServiceDesc for Estimator service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -206,6 +244,10 @@ var Estimator_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetUnschedulableReplicas",
 			Handler:    _Estimator_GetUnschedulableReplicas_Handler,
+		},
+		{
+			MethodName: "SelectVictims",
+			Handler:    _Estimator_SelectVictims_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

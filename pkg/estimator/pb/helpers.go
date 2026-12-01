@@ -19,6 +19,7 @@ package pb
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // SetNodeAffinity marshals the given NodeSelector into NodeAffinityBytes field.
@@ -167,6 +168,40 @@ func (m *ComponentReplicaRequirements) UnmarshalResourceRequest() (corev1.Resour
 		return res, nil
 	}
 	return nil, nil
+}
+
+// SetPodSelectors marshals the given LabelSelectors into the PodSelectorBytes field.
+func (v *VictimCandidate) SetPodSelectors(selectors []metav1.LabelSelector) error {
+	if len(selectors) == 0 {
+		v.PodSelectorBytes = nil
+		return nil
+	}
+
+	v.PodSelectorBytes = make([][]byte, len(selectors))
+	for i := range selectors {
+		b, err := selectors[i].Marshal()
+		if err != nil {
+			return err
+		}
+		v.PodSelectorBytes[i] = b
+	}
+	return nil
+}
+
+// UnmarshalPodSelectors decodes PodSelectorBytes into LabelSelectors.
+// Callers are responsible for validating selectors before using them to list Pods.
+func (v *VictimCandidate) UnmarshalPodSelectors() ([]metav1.LabelSelector, error) {
+	if v == nil || len(v.PodSelectorBytes) == 0 {
+		return nil, nil
+	}
+
+	selectors := make([]metav1.LabelSelector, len(v.PodSelectorBytes))
+	for i, b := range v.PodSelectorBytes {
+		if err := selectors[i].Unmarshal(b); err != nil {
+			return nil, err
+		}
+	}
+	return selectors, nil
 }
 
 // MustSetNodeAffinity sets node affinity and panics on error.
