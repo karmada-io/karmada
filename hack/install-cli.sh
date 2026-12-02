@@ -253,11 +253,16 @@ setup_binary() {
 
   mkdir -p "${INSTALL_LOCATION}" &>/dev/null || sudo mkdir -p "${INSTALL_LOCATION}"
 
-  local CMD_MOVE="mv -i \"${TMP_DIR}/${INSTALL_CLI_TYPE}\" \"${INSTALL_LOCATION}\""
+  # Ask before overwriting an existing binary when there is a terminal to ask on.
+  # Without one (CI, docker build) reading /dev/tty fails, so overwrite instead.
+  local CMD_MOVE="mv -f \"${TMP_DIR}/${INSTALL_CLI_TYPE}\" \"${INSTALL_LOCATION}\""
+  if { true < /dev/tty; } 2>/dev/null; then
+    CMD_MOVE="mv -i \"${TMP_DIR}/${INSTALL_CLI_TYPE}\" \"${INSTALL_LOCATION}\" < /dev/tty"
+  fi
   if [[ -w "${INSTALL_LOCATION}" ]]; then
-    eval "${CMD_MOVE} < /dev/tty"
+    eval "${CMD_MOVE}"
   else
-    eval "sudo ${CMD_MOVE} < /dev/tty"
+    eval "sudo ${CMD_MOVE}"
   fi
 }
 
