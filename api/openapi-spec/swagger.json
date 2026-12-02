@@ -21803,6 +21803,10 @@
           "description": "Placement represents the rule for select clusters to propagate resources.",
           "$ref": "#/definitions/com.github.karmada-io.karmada.pkg.apis.policy.v1alpha1.Placement"
         },
+        "podSelector": {
+          "description": "PodSelector is the label selector that identifies the Pods derived from the referenced workload in member clusters.\n\nIt is used to locate the Pods of the binding, for example, when the scheduler evaluates the binding as a preemption victim. The Pods are looked up in the namespace of the binding.\n\nIt only applies to workloads with a single pod template (e.g. Deployment), that is, workloads described by the Replicas and ReplicaRequirements fields. It is discovered by the 'InterpretPodSelector' operation of the resource interpreter. Workloads with multiple pod templates declare the selector on each entry of Components instead.\n\nIf not set, the Pods of the binding cannot be located. The binding is still scheduled as usual and may still preempt other bindings, but it is never selected as a preemption victim.\n\nIt is only populated when the PriorityBasedPreemptiveScheduling feature gate is enabled.",
+          "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"
+        },
         "preserveResourcesOnDeletion": {
           "description": "PreserveResourcesOnDeletion controls whether resources should be preserved on the member clusters when the binding object is deleted. If set to true, resources will be preserved on the member clusters. Default is false, which means resources will be deleted along with the binding object. This setting applies to all Work objects created under this binding object.",
           "type": "boolean"

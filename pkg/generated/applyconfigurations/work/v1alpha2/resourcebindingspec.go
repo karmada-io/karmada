@@ -21,7 +21,8 @@ package v1alpha2
 import (
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	v1alpha1 "github.com/karmada-io/karmada/pkg/generated/applyconfigurations/policy/v1alpha1"
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // ResourceBindingSpecApplyConfiguration represents a declarative configuration of the ResourceBindingSpec type for use
@@ -48,6 +49,26 @@ type ResourceBindingSpecApplyConfiguration struct {
 	// Note: This field is intended to replace the legacy ReplicaRequirements and Replicas fields above.
 	// It is only populated when the MultiplePodTemplatesScheduling feature gate is enabled.
 	Components []ComponentApplyConfiguration `json:"components,omitempty"`
+	// PodSelector is the label selector that identifies the Pods derived from
+	// the referenced workload in member clusters.
+	//
+	// It is used to locate the Pods of the binding, for example, when the
+	// scheduler evaluates the binding as a preemption victim. The Pods are
+	// looked up in the namespace of the binding.
+	//
+	// It only applies to workloads with a single pod template (e.g. Deployment),
+	// that is, workloads described by the Replicas and ReplicaRequirements fields.
+	// It is discovered by the 'InterpretPodSelector' operation of the resource
+	// interpreter. Workloads with multiple pod templates declare the selector
+	// on each entry of Components instead.
+	//
+	// If not set, the Pods of the binding cannot be located. The binding is
+	// still scheduled as usual and may still preempt other bindings, but it is
+	// never selected as a preemption victim.
+	//
+	// It is only populated when the PriorityBasedPreemptiveScheduling feature
+	// gate is enabled.
+	PodSelector *v1.LabelSelectorApplyConfiguration `json:"podSelector,omitempty"`
 	// Clusters represents target member clusters where the resource to be deployed.
 	Clusters []TargetClusterApplyConfiguration `json:"clusters,omitempty"`
 	// Placement represents the rule for select clusters to propagate resources.
@@ -88,7 +109,7 @@ type ResourceBindingSpecApplyConfiguration struct {
 	// status.lastScheduledTime will the rescheduling actually execute, otherwise, ignored.
 	//
 	// It is represented in RFC3339 form (like '2006-01-02T15:04:05Z') and is in UTC.
-	RescheduleTriggeredAt *v1.Time `json:"rescheduleTriggeredAt,omitempty"`
+	RescheduleTriggeredAt *metav1.Time `json:"rescheduleTriggeredAt,omitempty"`
 	// Suspension declares the policy for suspending different aspects of propagation.
 	// nil means no suspension. no default values.
 	Suspension *SuspensionApplyConfiguration `json:"suspension,omitempty"`
@@ -158,6 +179,14 @@ func (b *ResourceBindingSpecApplyConfiguration) WithComponents(values ...*Compon
 		}
 		b.Components = append(b.Components, *values[i])
 	}
+	return b
+}
+
+// WithPodSelector sets the PodSelector field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PodSelector field is set to the value of the last call.
+func (b *ResourceBindingSpecApplyConfiguration) WithPodSelector(value *v1.LabelSelectorApplyConfiguration) *ResourceBindingSpecApplyConfiguration {
+	b.PodSelector = value
 	return b
 }
 
@@ -235,7 +264,7 @@ func (b *ResourceBindingSpecApplyConfiguration) WithConflictResolution(value pol
 // WithRescheduleTriggeredAt sets the RescheduleTriggeredAt field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the RescheduleTriggeredAt field is set to the value of the last call.
-func (b *ResourceBindingSpecApplyConfiguration) WithRescheduleTriggeredAt(value v1.Time) *ResourceBindingSpecApplyConfiguration {
+func (b *ResourceBindingSpecApplyConfiguration) WithRescheduleTriggeredAt(value metav1.Time) *ResourceBindingSpecApplyConfiguration {
 	b.RescheduleTriggeredAt = &value
 	return b
 }
