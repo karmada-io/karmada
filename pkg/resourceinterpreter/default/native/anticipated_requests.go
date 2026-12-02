@@ -21,14 +21,14 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
+	"github.com/karmada-io/karmada/pkg/features"
+	"github.com/karmada-io/karmada/pkg/util/lifted"
 )
 
 const (
@@ -67,7 +67,7 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 		klog.Warningf("Ignoring %s entry %q on Pod %s/%s: %v", annotation, name, pod.Namespace, pod.Name, err)
 	}
 
-	var entries map[string]string
+	var entries map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 		warn("", err)
 		return requirements
@@ -94,7 +94,16 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 
 	changed := false
 	for _, name := range names {
-		value := entries[name]
+		var decoded *string
+		if err := json.Unmarshal(entries[name], &decoded); err != nil {
+			warn(name, fmt.Errorf("expected a string value: %w", err))
+			continue
+		}
+		if decoded == nil {
+			warn(name, fmt.Errorf("expected a string value"))
+			continue
+		}
+		value := *decoded
 		resourceName := corev1.ResourceName(name)
 		isCompute := resourceName == corev1.ResourceCPU || resourceName == corev1.ResourceMemory
 
@@ -107,7 +116,7 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 				warn(name, fmt.Errorf("invalid CPU/memory quantity %q", value))
 				continue
 			}
-		} else if !strings.Contains(name, "/") || len(validation.IsQualifiedName(name)) != 0 {
+		} else if !lifted.IsExtendedResourceName(resourceName) {
 			warn(name, fmt.Errorf("not a qualified extended resource name"))
 			continue
 		}
@@ -123,8 +132,8 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 				continue
 			}
 		} else {
-			count, exact := quantity.AsInt64()
-			if !exact || count <= 0 {
+			count := quantity.Value()
+			if count <= 0 || quantity.CmpInt64(count) != 0 {
 				warn(name, fmt.Errorf("extended resource quantity must be a positive integer"))
 				continue
 			}
@@ -143,7 +152,11 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 		return requirements
 	}
 	if requirements == nil {
-		return &workv1alpha2.ReplicaRequirements{ResourceRequest: requests}
+		result := &workv1alpha2.ReplicaRequirements{ResourceRequest: requests}
+		if features.FeatureGate.Enabled(features.ResourceQuotaEstimate) {
+			result.PriorityClassName = pod.Spec.PriorityClassName
+		}
+		return result
 	}
 	result := *requirements
 	result.ResourceRequest = requests

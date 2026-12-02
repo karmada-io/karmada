@@ -17,12 +17,15 @@ limitations under the License.
 package native
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/karmada-io/karmada/pkg/features"
 	"github.com/karmada-io/karmada/pkg/util/helper"
 )
 
@@ -208,6 +211,109 @@ func TestPodReplicaAnticipatedResourceRequests(t *testing.T) {
 				require.Nil(t, got.NodeClaim)
 			} else {
 				require.Equal(t, baseline.NodeClaim, got.NodeClaim)
+			}
+		})
+	}
+}
+
+func TestPodReplicaAnticipatedResourceValidation(t *testing.T) {
+	const accelerator = corev1.ResourceName("example.com/accelerator")
+	tests := []struct {
+		name       string
+		annotation string
+		want       map[corev1.ResourceName]string
+	}{
+		{
+			name:       "non-string entry does not discard other requirements",
+			annotation: `{"cpu":"4","memory":"8Gi","example.com/accelerator":8}`,
+			want: map[corev1.ResourceName]string{
+				corev1.ResourceCPU: "4", corev1.ResourceMemory: "8Gi",
+			},
+		},
+		{
+			name:       "null entry does not discard valid extended resource",
+			annotation: `{"cpu":null,"example.com/accelerator":"2"}`,
+			want:       map[corev1.ResourceName]string{accelerator: "2"},
+		},
+		{
+			name:       "requests prefix is not an extended resource",
+			annotation: `{"requests.example.com/device":"8","example.com/accelerator":"2"}`,
+			want:       map[corev1.ResourceName]string{accelerator: "2"},
+		},
+		{
+			name:       "native kubernetes namespace is not an extended resource",
+			annotation: `{"kubernetes.io/device":"8","example.com/accelerator":"2"}`,
+			want:       map[corev1.ResourceName]string{accelerator: "2"},
+		},
+		{
+			name:       "decimal representation of integral quantity",
+			annotation: `{"example.com/accelerator":"8.0"}`,
+			want:       map[corev1.ResourceName]string{accelerator: "8"},
+		},
+		{
+			name:       "milli representation of integral quantity",
+			annotation: `{"example.com/accelerator":"8000m"}`,
+			want:       map[corev1.ResourceName]string{accelerator: "8"},
+		},
+		{
+			name:       "fractional resource quantity is rejected independently",
+			annotation: `{"cpu":"4","example.com/accelerator":"1500m"}`,
+			want:       map[corev1.ResourceName]string{corev1.ResourceCPU: "4"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					anticipatedResourceRequestsAnnotation: tc.annotation,
+				}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "busybox"}}},
+			}
+			u, err := helper.ToUnstructured(pod)
+			require.NoError(t, err)
+			_, got, err := podReplica(u)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Len(t, got.ResourceRequest, len(tc.want))
+			for name, expected := range tc.want {
+				actual, found := got.ResourceRequest[name]
+				require.True(t, found, "missing resource %s", name)
+				require.Zero(t, actual.Cmp(resource.MustParse(expected)), "wrong quantity of %s", name)
+			}
+		})
+	}
+}
+
+func TestPodReplicaAnticipatedPriorityClassFallback(t *testing.T) {
+	previouslyEnabled := features.FeatureGate.Enabled(features.ResourceQuotaEstimate)
+	t.Cleanup(func() {
+		require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", features.ResourceQuotaEstimate, previouslyEnabled)))
+	})
+
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ResourceQuotaEstimate=%t", enabled), func(t *testing.T) {
+			require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", features.ResourceQuotaEstimate, enabled)))
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					anticipatedResourceRequestsAnnotation: `{"example.com/accelerator":"8"}`,
+				}},
+				Spec: corev1.PodSpec{
+					PriorityClassName: "high-priority",
+					Containers:        []corev1.Container{{Name: "runner", Image: "busybox"}},
+				},
+			}
+			// There are no actual requests or node constraints, so the helper returns nil.
+			require.Nil(t, helper.GenerateReplicaRequirements(&corev1.PodTemplateSpec{Spec: pod.Spec}))
+			u, err := helper.ToUnstructured(pod)
+			require.NoError(t, err)
+			_, got, err := podReplica(u)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			if enabled {
+				require.Equal(t, "high-priority", got.PriorityClassName)
+			} else {
+				require.Empty(t, got.PriorityClassName)
 			}
 		})
 	}
