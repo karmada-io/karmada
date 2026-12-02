@@ -31,8 +31,8 @@ import (
 
 func TestPodReplicaAnticipatedResourceRequests(t *testing.T) {
 	const (
-		accelerator   = corev1.ResourceName("example.com/accelerator")
-		other = corev1.ResourceName("example.com/other-device")
+		accelerator = corev1.ResourceName("example.com/accelerator")
+		other       = corev1.ResourceName("example.com/other-device")
 	)
 	tests := []struct {
 		name       string

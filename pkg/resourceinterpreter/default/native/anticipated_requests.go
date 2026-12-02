@@ -19,6 +19,7 @@ package native
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 
@@ -80,9 +81,7 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 	// Work on a copy so malformed entries cannot modify the original object.
 	requests := make(corev1.ResourceList)
 	if requirements != nil {
-		for name, quantity := range requirements.ResourceRequest {
-			requests[name] = quantity
-		}
+		maps.Copy(requests, requirements.ResourceRequest)
 	}
 
 	// Deterministic order also makes warning output reproducible.
@@ -94,49 +93,11 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 
 	changed := false
 	for _, name := range names {
-		var decoded *string
-		if err := json.Unmarshal(entries[name], &decoded); err != nil {
-			warn(name, fmt.Errorf("expected a string value: %w", err))
-			continue
-		}
-		if decoded == nil {
-			warn(name, fmt.Errorf("expected a string value"))
-			continue
-		}
-		value := *decoded
 		resourceName := corev1.ResourceName(name)
-		isCompute := resourceName == corev1.ResourceCPU || resourceName == corev1.ResourceMemory
-
-		if isCompute {
-			if annotation == anticipatedExtendedResourcesAnnotation {
-				warn(name, fmt.Errorf("the legacy annotation accepts extended resources only"))
-				continue
-			}
-			if !anticipatedComputeQuantityPattern.MatchString(value) {
-				warn(name, fmt.Errorf("invalid CPU/memory quantity %q", value))
-				continue
-			}
-		} else if !lifted.IsExtendedResourceName(resourceName) {
-			warn(name, fmt.Errorf("not a qualified extended resource name"))
-			continue
-		}
-
-		quantity, err := resource.ParseQuantity(value)
+		quantity, err := parseAnticipatedResourceQuantity(annotation, resourceName, entries[name])
 		if err != nil {
-			warn(name, fmt.Errorf("invalid quantity %q: %w", value, err))
+			warn(name, err)
 			continue
-		}
-		if isCompute {
-			if quantity.Sign() < 0 {
-				warn(name, fmt.Errorf("CPU/memory quantity must be non-negative"))
-				continue
-			}
-		} else {
-			count := quantity.Value()
-			if count <= 0 || quantity.CmpInt64(count) != 0 {
-				warn(name, fmt.Errorf("extended resource quantity must be a positive integer"))
-				continue
-			}
 		}
 
 		// Never reduce real Pod requests. For CPU/memory this mirrors Lua's
@@ -161,4 +122,45 @@ func applyAnticipatedResourceRequests(pod *corev1.Pod, requirements *workv1alpha
 	result := *requirements
 	result.ResourceRequest = requests
 	return &result
+}
+
+// parseAnticipatedResourceQuantity validates one annotation entry without
+// affecting other entries if its value or resource name is invalid.
+func parseAnticipatedResourceQuantity(annotation string, name corev1.ResourceName, raw json.RawMessage) (resource.Quantity, error) {
+	var decoded *string
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return resource.Quantity{}, fmt.Errorf("expected a string value: %w", err)
+	}
+	if decoded == nil {
+		return resource.Quantity{}, fmt.Errorf("expected a string value")
+	}
+	value := *decoded
+	isCompute := name == corev1.ResourceCPU || name == corev1.ResourceMemory
+
+	if isCompute {
+		if annotation == anticipatedExtendedResourcesAnnotation {
+			return resource.Quantity{}, fmt.Errorf("the legacy annotation accepts extended resources only")
+		}
+		if !anticipatedComputeQuantityPattern.MatchString(value) {
+			return resource.Quantity{}, fmt.Errorf("invalid CPU/memory quantity %q", value)
+		}
+	} else if !lifted.IsExtendedResourceName(name) {
+		return resource.Quantity{}, fmt.Errorf("not a qualified extended resource name")
+	}
+
+	quantity, err := resource.ParseQuantity(value)
+	if err != nil {
+		return resource.Quantity{}, fmt.Errorf("invalid quantity %q: %w", value, err)
+	}
+	if isCompute {
+		if quantity.Sign() < 0 {
+			return resource.Quantity{}, fmt.Errorf("CPU/memory quantity must be non-negative")
+		}
+	} else {
+		count := quantity.Value()
+		if count <= 0 || quantity.CmpInt64(count) != 0 {
+			return resource.Quantity{}, fmt.Errorf("extended resource quantity must be a positive integer")
+		}
+	}
+	return quantity, nil
 }
