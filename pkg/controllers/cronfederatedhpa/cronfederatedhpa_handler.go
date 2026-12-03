@@ -25,6 +25,7 @@ import (
 	"github.com/go-co-op/gocron"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -100,6 +101,18 @@ func (c *CronHandler) RuleCronExecutorExists(cronFHPAKey string,
 	}
 	cronRule, exists := c.cronExecutorMap[cronFHPAKey][ruleName]
 	return cronRule.CronFederatedHPARule, exists
+}
+
+// RuleExecutorNames returns the names of the rules that currently have a running executor for the CronFederatedHPA.
+func (c *CronHandler) RuleExecutorNames(cronFHPAKey string) sets.Set[string] {
+	c.executorLock.RLock()
+	defer c.executorLock.RUnlock()
+
+	names := sets.New[string]()
+	for ruleName := range c.cronExecutorMap[cronFHPAKey] {
+		names.Insert(ruleName)
+	}
+	return names
 }
 
 // StopRuleExecutor stops the executor for specific CronFederatedHPA rule
