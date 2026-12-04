@@ -838,6 +838,221 @@ func (x *UnschedulableReplicasResponse) GetUnschedulableReplicas() int32 {
 	return 0
 }
 
+// SelectVictimsRequest asks which candidate bindings must be evicted from a
+// cluster to make room for the preemptor. Invalid requests and evaluation
+// failures must be returned as RPC errors.
+type SelectVictimsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Cluster is the target cluster for victim selection.
+	// +required
+	Cluster string `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	// PreemptorComponents describes one full set of components that must fit on
+	// the target cluster. A single-template workload is represented by one
+	// component whose replicas is the number of replicas needed on the cluster.
+	// +required
+	PreemptorComponents []*Component `protobuf:"bytes,2,rep,name=preemptorComponents,proto3" json:"preemptorComponents,omitempty"`
+	// PreemptorNamespace is the namespace of the preemptor, used by estimation
+	// plugins that evaluate namespace-scoped constraints such as resource quotas.
+	// +required
+	PreemptorNamespace string `protobuf:"bytes,3,opt,name=preemptorNamespace,proto3" json:"preemptorNamespace,omitempty"`
+	// Candidates contains eligible victim bindings in scheduler-defined reprieve
+	// order. The estimator tries to retain candidates in this order.
+	// +required
+	Candidates    []*VictimCandidate `protobuf:"bytes,4,rep,name=candidates,proto3" json:"candidates,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SelectVictimsRequest) Reset() {
+	*x = SelectVictimsRequest{}
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SelectVictimsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SelectVictimsRequest) ProtoMessage() {}
+
+func (x *SelectVictimsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SelectVictimsRequest.ProtoReflect.Descriptor instead.
+func (*SelectVictimsRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_estimator_pb_estimator_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SelectVictimsRequest) GetCluster() string {
+	if x != nil {
+		return x.Cluster
+	}
+	return ""
+}
+
+func (x *SelectVictimsRequest) GetPreemptorComponents() []*Component {
+	if x != nil {
+		return x.PreemptorComponents
+	}
+	return nil
+}
+
+func (x *SelectVictimsRequest) GetPreemptorNamespace() string {
+	if x != nil {
+		return x.PreemptorNamespace
+	}
+	return ""
+}
+
+func (x *SelectVictimsRequest) GetCandidates() []*VictimCandidate {
+	if x != nil {
+		return x.Candidates
+	}
+	return nil
+}
+
+// VictimCandidate identifies a binding and the Pods it manages on the target
+// cluster. The scheduler supplies candidates after applying preemption policy.
+type VictimCandidate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// BindingPermanentID is the value of the binding's ResourceBindingPermanentIDLabel.
+	// +required
+	BindingPermanentID string `protobuf:"bytes,1,opt,name=bindingPermanentID,proto3" json:"bindingPermanentID,omitempty"`
+	// Namespace is the binding namespace in which its Pods are looked up.
+	// +required
+	Namespace string `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	// PodSelectorBytes identifies the candidate's Pods. Each entry is a
+	// proto-serialized metav1.LabelSelector produced by LabelSelector.Marshal()
+	// and decoded with LabelSelector.Unmarshal(). Selectors are ORed, and a Pod
+	// matched by multiple selectors is counted only once. Missing, empty or
+	// invalid selectors must not result in namespace-wide Pod selection.
+	// +required
+	PodSelectorBytes [][]byte `protobuf:"bytes,3,rep,name=podSelectorBytes,proto3" json:"podSelectorBytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *VictimCandidate) Reset() {
+	*x = VictimCandidate{}
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VictimCandidate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VictimCandidate) ProtoMessage() {}
+
+func (x *VictimCandidate) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VictimCandidate.ProtoReflect.Descriptor instead.
+func (*VictimCandidate) Descriptor() ([]byte, []int) {
+	return file_pkg_estimator_pb_estimator_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *VictimCandidate) GetBindingPermanentID() string {
+	if x != nil {
+		return x.BindingPermanentID
+	}
+	return ""
+}
+
+func (x *VictimCandidate) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *VictimCandidate) GetPodSelectorBytes() [][]byte {
+	if x != nil {
+		return x.PodSelectorBytes
+	}
+	return nil
+}
+
+// SelectVictimsResponse reports whether the preemptor can fit after evicting
+// the selected victim bindings from the target cluster.
+type SelectVictimsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Feasible is true if the preemptor can fit after candidate bindings are
+	// removed. It may be true with no selected victims if eviction is unnecessary.
+	// +required
+	Feasible bool `protobuf:"varint,1,opt,name=feasible,proto3" json:"feasible,omitempty"`
+	// SelectedVictims is the subset of the original candidates that must be
+	// evicted. It must be empty when feasible is false.
+	// +optional
+	SelectedVictims []*VictimCandidate `protobuf:"bytes,2,rep,name=selectedVictims,proto3" json:"selectedVictims,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SelectVictimsResponse) Reset() {
+	*x = SelectVictimsResponse{}
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SelectVictimsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SelectVictimsResponse) ProtoMessage() {}
+
+func (x *SelectVictimsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_estimator_pb_estimator_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SelectVictimsResponse.ProtoReflect.Descriptor instead.
+func (*SelectVictimsResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_estimator_pb_estimator_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *SelectVictimsResponse) GetFeasible() bool {
+	if x != nil {
+		return x.Feasible
+	}
+	return false
+}
+
+func (x *SelectVictimsResponse) GetSelectedVictims() []*VictimCandidate {
+	if x != nil {
+		return x.SelectedVictims
+	}
+	return nil
+}
+
 var File_pkg_estimator_pb_estimator_proto protoreflect.FileDescriptor
 
 const file_pkg_estimator_pb_estimator_proto_rawDesc = "" +
@@ -905,7 +1120,21 @@ const file_pkg_estimator_pb_estimator_proto_rawDesc = "" +
 	"\bresource\x18\x02 \x01(\v2?.github.com.karmada_io.karmada.pkg.estimator.pb.ObjectReferenceR\bresource\x126\n" +
 	"\x16unschedulableThreshold\x18\x03 \x01(\x03R\x16unschedulableThreshold\"U\n" +
 	"\x1dUnschedulableReplicasResponse\x124\n" +
-	"\x15unschedulableReplicas\x18\x01 \x01(\x05R\x15unschedulableReplicasB0Z.github.com/karmada-io/karmada/pkg/estimator/pbb\x06proto3"
+	"\x15unschedulableReplicas\x18\x01 \x01(\x05R\x15unschedulableReplicas\"\xae\x02\n" +
+	"\x14SelectVictimsRequest\x12\x18\n" +
+	"\acluster\x18\x01 \x01(\tR\acluster\x12k\n" +
+	"\x13preemptorComponents\x18\x02 \x03(\v29.github.com.karmada_io.karmada.pkg.estimator.pb.ComponentR\x13preemptorComponents\x12.\n" +
+	"\x12preemptorNamespace\x18\x03 \x01(\tR\x12preemptorNamespace\x12_\n" +
+	"\n" +
+	"candidates\x18\x04 \x03(\v2?.github.com.karmada_io.karmada.pkg.estimator.pb.VictimCandidateR\n" +
+	"candidates\"\x8b\x01\n" +
+	"\x0fVictimCandidate\x12.\n" +
+	"\x12bindingPermanentID\x18\x01 \x01(\tR\x12bindingPermanentID\x12\x1c\n" +
+	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12*\n" +
+	"\x10podSelectorBytes\x18\x03 \x03(\fR\x10podSelectorBytes\"\x9e\x01\n" +
+	"\x15SelectVictimsResponse\x12\x1a\n" +
+	"\bfeasible\x18\x01 \x01(\bR\bfeasible\x12i\n" +
+	"\x0fselectedVictims\x18\x02 \x03(\v2?.github.com.karmada_io.karmada.pkg.estimator.pb.VictimCandidateR\x0fselectedVictimsB0Z.github.com/karmada-io/karmada/pkg/estimator/pbb\x06proto3"
 
 var (
 	file_pkg_estimator_pb_estimator_proto_rawDescOnce sync.Once
@@ -919,7 +1148,7 @@ func file_pkg_estimator_pb_estimator_proto_rawDescGZIP() []byte {
 	return file_pkg_estimator_pb_estimator_proto_rawDescData
 }
 
-var file_pkg_estimator_pb_estimator_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_pkg_estimator_pb_estimator_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_pkg_estimator_pb_estimator_proto_goTypes = []any{
 	(*Component)(nil),                         // 0: github.com.karmada_io.karmada.pkg.estimator.pb.Component
 	(*ComponentReplicaRequirements)(nil),      // 1: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements
@@ -933,28 +1162,34 @@ var file_pkg_estimator_pb_estimator_proto_goTypes = []any{
 	(*ReplicaRequirements)(nil),               // 9: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements
 	(*UnschedulableReplicasRequest)(nil),      // 10: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest
 	(*UnschedulableReplicasResponse)(nil),     // 11: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse
-	nil,                                       // 12: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.ResourceRequestBytesEntry
-	nil,                                       // 13: github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.NodeSelectorEntry
-	nil,                                       // 14: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.ResourceRequestBytesEntry
+	(*SelectVictimsRequest)(nil),              // 12: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest
+	(*VictimCandidate)(nil),                   // 13: github.com.karmada_io.karmada.pkg.estimator.pb.VictimCandidate
+	(*SelectVictimsResponse)(nil),             // 14: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsResponse
+	nil,                                       // 15: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.ResourceRequestBytesEntry
+	nil,                                       // 16: github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.NodeSelectorEntry
+	nil,                                       // 17: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.ResourceRequestBytesEntry
 }
 var file_pkg_estimator_pb_estimator_proto_depIdxs = []int32{
 	1,  // 0: github.com.karmada_io.karmada.pkg.estimator.pb.Component.replicaRequirements:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements
 	7,  // 1: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.nodeClaim:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim
-	12, // 2: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.resourceRequestBytes:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.ResourceRequestBytesEntry
+	15, // 2: github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.resourceRequestBytes:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ComponentReplicaRequirements.ResourceRequestBytesEntry
 	0,  // 3: github.com.karmada_io.karmada.pkg.estimator.pb.AssumedWorkload.components:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.Component
 	0,  // 4: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsRequest.components:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.Component
 	2,  // 5: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsRequest.assumedWorkloads:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.AssumedWorkload
 	9,  // 6: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasRequest.replicaRequirements:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements
 	2,  // 7: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasRequest.assumedWorkloads:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.AssumedWorkload
-	13, // 8: github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.nodeSelector:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.NodeSelectorEntry
+	16, // 8: github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.nodeSelector:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim.NodeSelectorEntry
 	7,  // 9: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.nodeClaim:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.NodeClaim
-	14, // 10: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.resourceRequestBytes:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.ResourceRequestBytesEntry
+	17, // 10: github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.resourceRequestBytes:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ReplicaRequirements.ResourceRequestBytesEntry
 	8,  // 11: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest.resource:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.ObjectReference
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	0,  // 12: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest.preemptorComponents:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.Component
+	13, // 13: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest.candidates:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.VictimCandidate
+	13, // 14: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsResponse.selectedVictims:type_name -> github.com.karmada_io.karmada.pkg.estimator.pb.VictimCandidate
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_pkg_estimator_pb_estimator_proto_init() }
@@ -970,7 +1205,7 @@ func file_pkg_estimator_pb_estimator_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_estimator_pb_estimator_proto_rawDesc), len(file_pkg_estimator_pb_estimator_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

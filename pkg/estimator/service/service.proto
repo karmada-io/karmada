@@ -27,4 +27,7 @@ service Estimator {
   rpc MaxAvailableReplicas(pb.MaxAvailableReplicasRequest) returns (pb.MaxAvailableReplicasResponse) {}
   rpc MaxAvailableComponentSets(pb.MaxAvailableComponentSetsRequest) returns (pb.MaxAvailableComponentSetsResponse) {}
   rpc GetUnschedulableReplicas(pb.UnschedulableReplicasRequest) returns (pb.UnschedulableReplicasResponse) {}
+  // SelectVictims evaluates the scheduler's ordered candidates and reports
+  // which bindings must be evicted to make the preemptor feasible.
+  rpc SelectVictims(pb.SelectVictimsRequest) returns (pb.SelectVictimsResponse) {}
 }
