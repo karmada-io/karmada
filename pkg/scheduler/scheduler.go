@@ -942,9 +942,8 @@ func (s *Scheduler) handleErr(err error, bindingInfo *internalqueue.QueuedBindin
 		return
 	}
 
-	var unschedulableErr *framework.UnschedulableError
 	var insufficientCapacityErr *framework.InsufficientCapacityError
-	if errors.As(err, &unschedulableErr) || errors.As(err, &insufficientCapacityErr) {
+	if errors.As(err, &insufficientCapacityErr) {
 		s.priorityQueue.PushUnschedulableIfNotPresent(bindingInfo)
 	} else {
 		s.priorityQueue.PushBackoffIfNotPresent(bindingInfo)

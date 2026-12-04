@@ -483,18 +483,6 @@ func Test_getConditionByError(t *testing.T) {
 			ignoreErr:         false,
 		},
 		{
-			name:              "unschedulable error",
-			err:               &framework.UnschedulableError{},
-			expectedCondition: metav1.Condition{Type: workv1alpha2.Scheduled, Reason: workv1alpha2.BindingReasonUnschedulable, Status: metav1.ConditionFalse},
-			ignoreErr:         false,
-		},
-		{
-			name:              "wrapped unschedulable error",
-			err:               fmt.Errorf("failed to assign replicas: %w", fmt.Errorf("failed to scale up: %w", &framework.UnschedulableError{Message: "insufficient replicas"})),
-			expectedCondition: metav1.Condition{Type: workv1alpha2.Scheduled, Reason: workv1alpha2.BindingReasonUnschedulable, Status: metav1.ConditionFalse, Message: "failed to assign replicas: failed to scale up: insufficient replicas"},
-			ignoreErr:         false,
-		},
-		{
 			name:              "insufficient capacity error",
 			err:               &framework.InsufficientCapacityError{Message: "insufficient cluster capacity"},
 			expectedCondition: metav1.Condition{Type: workv1alpha2.Scheduled, Reason: workv1alpha2.BindingReasonUnschedulable, Status: metav1.ConditionFalse, Message: "insufficient cluster capacity"},

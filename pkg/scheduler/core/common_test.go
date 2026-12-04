@@ -263,13 +263,14 @@ func TestAssignComponentSchedulingResults(t *testing.T) {
 
 func TestAssignReplicas(t *testing.T) {
 	tests := []struct {
-		name           string
-		clusters       []spreadconstraint.ClusterDetailInfo
-		spec           *workv1alpha2.ResourceBindingSpec
-		status         *workv1alpha2.ResourceBindingStatus
-		expectedResult []workv1alpha2.TargetCluster
-		expectedError  bool
-		expectedErrMsg string
+		name                  string
+		clusters              []spreadconstraint.ClusterDetailInfo
+		spec                  *workv1alpha2.ResourceBindingSpec
+		status                *workv1alpha2.ResourceBindingStatus
+		expectedResult        []workv1alpha2.TargetCluster
+		expectedError         bool
+		expectedErrMsg        string
+		expectedCapacityError bool
 	}{
 		{
 			name: "Assign replicas to single cluster",
@@ -397,8 +398,8 @@ func TestAssignReplicas(t *testing.T) {
 		{
 			name: "Overflow: all tiers exhausted, scheduling fails",
 			clusters: []spreadconstraint.ClusterDetailInfo{
-				{Name: ClusterMember1, Cluster: helper.NewCluster(ClusterMember1), OverflowOrder: 0, AvailableReplicas: 2, AllocatableReplicas: 2},
 				{Name: ClusterMember2, Cluster: helper.NewCluster(ClusterMember2), OverflowOrder: 1, AvailableReplicas: 2, AllocatableReplicas: 2},
+				{Name: ClusterMember1, Cluster: helper.NewCluster(ClusterMember1), OverflowOrder: 0, AvailableReplicas: 2, AllocatableReplicas: 2},
 			},
 			spec: &workv1alpha2.ResourceBindingSpec{
 				Replicas: 10,
@@ -431,9 +432,10 @@ func TestAssignReplicas(t *testing.T) {
 			status: &workv1alpha2.ResourceBindingStatus{
 				SchedulerObservedAffinityName: "affinity1",
 			},
-			expectedResult: nil,
-			expectedError:  true,
-			expectedErrMsg: "Clusters available replicas are not enough to schedule",
+			expectedResult:        nil,
+			expectedError:         true,
+			expectedErrMsg:        "Clusters available replicas are not enough to schedule",
+			expectedCapacityError: true,
 		},
 		{
 			name: "Overflow: AvailableReplicas greater than AllocatableReplicas due to previously assigned replicas",
@@ -512,7 +514,19 @@ func TestAssignReplicas(t *testing.T) {
 			result, err := AssignReplicas(tt.clusters, tt.spec, tt.status)
 
 			if tt.expectedError {
-				assert.Error(t, err)
+				if !assert.Error(t, err) {
+					return
+				}
+				if tt.expectedCapacityError {
+					var capacityErr *framework.InsufficientCapacityError
+					if assert.ErrorAs(t, err, &capacityErr) {
+						expectedClusters := make([]*clusterv1alpha1.Cluster, len(tt.clusters))
+						for i, cluster := range tt.clusters {
+							expectedClusters[i] = cluster.Cluster
+						}
+						assert.Equal(t, expectedClusters, capacityErr.CandidateClusters)
+					}
+				}
 				if tt.expectedErrMsg != "" {
 					assert.Contains(t, err.Error(), tt.expectedErrMsg)
 				}

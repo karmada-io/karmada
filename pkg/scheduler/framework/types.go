@@ -89,21 +89,14 @@ func (f *FitError) Error() string {
 	return reasonMsg
 }
 
-// UnschedulableError describes a unschedulable error, for example due to insufficient resources.
-type UnschedulableError struct {
-	Message string
-}
-
-func (u *UnschedulableError) Error() string {
-	return u.Message
-}
-
 // InsufficientCapacityError indicates that otherwise feasible clusters lack enough capacity.
 type InsufficientCapacityError struct {
 	Message string
-	// CandidateClusters are the clusters that satisfy every scheduling
-	// constraint except capacity, ordered by scheduler preference (score
-	// descending). They are the scope where preemption could free resources.
+	// CandidateClusters are the otherwise feasible clusters supplied to the
+	// failing selection or replica-assignment stage, in that stage's input order.
+	// Selection orders candidates by scheduler preference; assignment preserves
+	// its supplied order, including overflow tiers. Preemption applicability
+	// must be checked separately.
 	CandidateClusters []*clusterv1alpha1.Cluster
 }
 

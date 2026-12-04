@@ -19,7 +19,12 @@ package core
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
+	"github.com/karmada-io/karmada/pkg/scheduler/core/spreadconstraint"
+	"github.com/karmada-io/karmada/pkg/scheduler/framework"
 	"github.com/karmada-io/karmada/test/helper"
 )
 
@@ -146,5 +151,26 @@ func Test_dynamicDivideReplicas(t *testing.T) {
 				t.Errorf("dynamicDivideReplicas() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_dynamicDivideReplicas_InsufficientCapacity(t *testing.T) {
+	candidates := []spreadconstraint.ClusterDetailInfo{
+		{Name: ClusterMember2, Cluster: helper.NewCluster(ClusterMember2), AllocatableReplicas: 1},
+		{Name: ClusterMember1, Cluster: helper.NewCluster(ClusterMember1)},
+		{Name: ClusterMember3, Cluster: helper.NewCluster(ClusterMember3), AllocatableReplicas: 2},
+	}
+	result, err := dynamicDivideReplicas(&assignState{
+		candidates:        candidates,
+		availableReplicas: 3,
+		targetReplicas:    4,
+		strategyType:      DynamicWeightStrategy,
+	})
+	if result != nil {
+		t.Fatalf("dynamicDivideReplicas() result = %v, want nil", result)
+	}
+	var capacityErr *framework.InsufficientCapacityError
+	if assert.ErrorAs(t, err, &capacityErr) {
+		assert.Equal(t, []*clusterv1alpha1.Cluster{candidates[0].Cluster, candidates[1].Cluster, candidates[2].Cluster}, capacityErr.CandidateClusters)
 	}
 }

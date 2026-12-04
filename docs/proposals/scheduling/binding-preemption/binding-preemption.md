@@ -167,7 +167,7 @@ ResourceBinding enqueued → Pop (priority-ordered) → findClustersThatFit (Fil
 
 There is no preemption phase. If scheduling fails, the binding enters `backoffQ` or `unschedulableBindings`.
 
-**Where capacity is checked**: Filter plugins do **not** check resource capacity. Capacity is first evaluated in `selectClusters` via `calAvailableReplicas` (which queries the general-estimator and/or scheduler-estimator for `AllocatableReplicas`). Since #6597, `assignReplicas` no longer needs to be the authoritative capacity check. Cluster selection will return a typed `InsufficientCapacityError` when clusters pass non-capacity filters and placement constraints but do not have enough capacity. Affinity, taint, spread, and other non-capacity failures do not trigger preemption.
+**Where capacity is checked**: Filter plugins do **not** check resource capacity. Capacity is first evaluated in `selectClusters` via `calAvailableReplicas` (which queries the general-estimator and/or scheduler-estimator for `AllocatableReplicas`). Both cluster selection and replica assignment can return a typed `InsufficientCapacityError` when clusters pass non-capacity filters and placement constraints but do not have enough capacity. Assignment checks include dynamic replica division and exhausted overflow tiers. Affinity, taint, spread, and other non-capacity failures do not trigger preemption. The error type does not override the preemption applicability checks below.
 
 ### Existing Priority Scheduling
 
