@@ -117,6 +117,9 @@ func verifyResourceInterpreterContext(operation configv1alpha1.InterpreterOperat
 	case configv1alpha1.InterpreterOperationInterpretComponent:
 		res.Components = response.Components
 		return res, nil
+	case configv1alpha1.InterpreterOperationInterpretPodSelector:
+		res.PodSelector = response.PodSelector
+		return res, nil
 	case configv1alpha1.InterpreterOperationInterpretDependency:
 		err := validation.VerifyDependencies(response.Dependencies)
 		if err != nil {
@@ -130,10 +133,7 @@ func verifyResourceInterpreterContext(operation configv1alpha1.InterpreterOperat
 		if err != nil {
 			return nil, err
 		}
-		res.Patch = response.Patch
-		if response.PatchType != nil {
-			res.PatchType = *response.PatchType
-		}
+		setPatch(res, response)
 		return res, nil
 	case configv1alpha1.InterpreterOperationInterpretStatus:
 		if response.RawStatus == nil {
@@ -149,6 +149,13 @@ func verifyResourceInterpreterContext(operation configv1alpha1.InterpreterOperat
 		return res, nil
 	default:
 		return nil, fmt.Errorf("input wrong operation type: %s", operation)
+	}
+}
+
+func setPatch(res *ResponseAttributes, response *configv1alpha1.ResourceInterpreterResponse) {
+	res.Patch = response.Patch
+	if response.PatchType != nil {
+		res.PatchType = *response.PatchType
 	}
 }
 

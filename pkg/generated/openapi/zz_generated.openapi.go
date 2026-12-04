@@ -88,6 +88,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		configv1alpha1.DependentObjectReference{}.OpenAPIModelName():                    schema_pkg_apis_config_v1alpha1_DependentObjectReference(ref),
 		configv1alpha1.HealthInterpretation{}.OpenAPIModelName():                        schema_pkg_apis_config_v1alpha1_HealthInterpretation(ref),
 		configv1alpha1.LocalValueRetention{}.OpenAPIModelName():                         schema_pkg_apis_config_v1alpha1_LocalValueRetention(ref),
+		configv1alpha1.PodSelectorInterpretation{}.OpenAPIModelName():                   schema_pkg_apis_config_v1alpha1_PodSelectorInterpretation(ref),
 		configv1alpha1.ReplicaResourceRequirement{}.OpenAPIModelName():                  schema_pkg_apis_config_v1alpha1_ReplicaResourceRequirement(ref),
 		configv1alpha1.ReplicaRevision{}.OpenAPIModelName():                             schema_pkg_apis_config_v1alpha1_ReplicaRevision(ref),
 		configv1alpha1.RequestStatus{}.OpenAPIModelName():                               schema_pkg_apis_config_v1alpha1_RequestStatus(ref),
@@ -2145,6 +2146,12 @@ func schema_pkg_apis_config_v1alpha1_CustomizationRules(ref common.ReferenceCall
 							Ref:         ref(configv1alpha1.ComponentResourceRequirement{}.OpenAPIModelName()),
 						},
 					},
+					"podSelector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PodSelector describes the rules for Karmada to discover the label selector that identifies the Pods derived from the resource. It is intended for CRD resources with a single pod template whose replicas are discovered by ReplicaResource. It is usually not needed for Kubernetes native resources (e.g. Deployment) as Karmada knows how to discover it. If set, the built-in rule is ignored. This will only be used when the feature gate 'PriorityBasedPreemptiveScheduling' is enabled.",
+							Ref:         ref(configv1alpha1.PodSelectorInterpretation{}.OpenAPIModelName()),
+						},
+					},
 					"replicaRevision": {
 						SchemaProps: spec.SchemaProps{
 							Description: "ReplicaRevision describes the rules for Karmada to revise the resource's replica. It would be useful for those CRD resources that declare workload types like Deployment. It is usually not needed for Kubernetes native resources(Deployment, Job) as Karmada knows how to revise replicas for them. But if it is set, the built-in revision rules will be ignored.",
@@ -2179,7 +2186,7 @@ func schema_pkg_apis_config_v1alpha1_CustomizationRules(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			configv1alpha1.ComponentResourceRequirement{}.OpenAPIModelName(), configv1alpha1.DependencyInterpretation{}.OpenAPIModelName(), configv1alpha1.HealthInterpretation{}.OpenAPIModelName(), configv1alpha1.LocalValueRetention{}.OpenAPIModelName(), configv1alpha1.ReplicaResourceRequirement{}.OpenAPIModelName(), configv1alpha1.ReplicaRevision{}.OpenAPIModelName(), configv1alpha1.StatusAggregation{}.OpenAPIModelName(), configv1alpha1.StatusReflection{}.OpenAPIModelName()},
+			configv1alpha1.ComponentResourceRequirement{}.OpenAPIModelName(), configv1alpha1.DependencyInterpretation{}.OpenAPIModelName(), configv1alpha1.HealthInterpretation{}.OpenAPIModelName(), configv1alpha1.LocalValueRetention{}.OpenAPIModelName(), configv1alpha1.PodSelectorInterpretation{}.OpenAPIModelName(), configv1alpha1.ReplicaResourceRequirement{}.OpenAPIModelName(), configv1alpha1.ReplicaRevision{}.OpenAPIModelName(), configv1alpha1.StatusAggregation{}.OpenAPIModelName(), configv1alpha1.StatusReflection{}.OpenAPIModelName()},
 	}
 }
 
@@ -2319,6 +2326,28 @@ func schema_pkg_apis_config_v1alpha1_LocalValueRetention(ref common.ReferenceCal
 					"luaScript": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LuaScript holds the Lua script that is used to retain runtime values to the desired specification.\n\nThe script should implement a function as follows:\n\n```\n  luaScript: >\n      function Retain(desiredObj, observedObj)\n          desiredObj.spec.fieldFoo = observedObj.spec.fieldFoo\n          return desiredObj\n      end\n```\n\nThe content of the LuaScript needs to be a whole function including both declaration and implementation.\n\nThe parameters will be supplied by the system:\n  - desiredObj: the object represents the configuration to be applied\n      to the member cluster.\n  - observedObj: the object represents the configuration that is observed\n      from a specific member cluster.\n\nThe returned object should be a retained configuration which will be applied to member cluster eventually.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"luaScript"},
+			},
+		},
+	}
+}
+
+func schema_pkg_apis_config_v1alpha1_PodSelectorInterpretation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PodSelectorInterpretation holds the scripts for discovering the label selector that identifies the Pods derived from a resource with a single pod template.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"luaScript": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LuaScript holds the Lua script that is used to discover the label selector of the Pods.\n\nThe script should implement a function as follows:\n\n```\n  luaScript: >\n      function GetPodSelector(desiredObj)\n          return desiredObj.spec.selector\n      end\n```\n\nThe content of the LuaScript needs to be a whole function including both declaration and implementation.\n\nThe parameters will be supplied by the system:\n  - desiredObj: the object represents the configuration to be applied\n      to the member cluster.\n\nThe function expects one return value:\n  - podSelector: a label selector(same schema as metav1.LabelSelector) that\n      identifies the Pods derived from the resource. Return nil if the\n      Pods can not be identified.\nThe returned value will be set into a ResourceBinding or ClusterResourceBinding.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2719,6 +2748,12 @@ func schema_pkg_apis_config_v1alpha1_ResourceInterpreterResponse(ref common.Refe
 							},
 						},
 					},
+					"podSelector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PodSelector is the label selector that identifies the Pods derived from the object. It is only read when InterpreterOperation is InterpreterOperationInterpretPodSelector. A webhook that can not identify the Pods should leave it unset.",
+							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
+						},
+					},
 					"dependencies": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Dependencies represents the reference of dependencies object. Required if InterpreterOperation is InterpreterOperationInterpretDependency.",
@@ -2750,7 +2785,7 @@ func schema_pkg_apis_config_v1alpha1_ResourceInterpreterResponse(ref common.Refe
 			},
 		},
 		Dependencies: []string{
-			configv1alpha1.DependentObjectReference{}.OpenAPIModelName(), configv1alpha1.RequestStatus{}.OpenAPIModelName(), v1alpha2.Component{}.OpenAPIModelName(), v1alpha2.ReplicaRequirements{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			configv1alpha1.DependentObjectReference{}.OpenAPIModelName(), configv1alpha1.RequestStatus{}.OpenAPIModelName(), v1alpha2.Component{}.OpenAPIModelName(), v1alpha2.ReplicaRequirements{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 

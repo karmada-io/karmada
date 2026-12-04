@@ -522,6 +522,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: healthInterpretation
       type:
         namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.HealthInterpretation
+    - name: podSelector
+      type:
+        namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation
     - name: replicaResource
       type:
         namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.ReplicaResourceRequirement
@@ -563,6 +566,13 @@ var schemaYAML = typed.YAMLObject(`types:
         scalar: string
       default: ""
 - name: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.LocalValueRetention
+  map:
+    fields:
+    - name: luaScript
+      type:
+        scalar: string
+      default: ""
+- name: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation
   map:
     fields:
     - name: luaScript
