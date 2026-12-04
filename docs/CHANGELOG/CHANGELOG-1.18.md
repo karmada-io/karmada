@@ -123,8 +123,7 @@ Download v1.18.5 from the [v1.18.5 release page](https://github.com/karmada-io/k
 ### Changes by Kind
 
 #### Bug Fixes
-- `karmada-search`: Fixed request count and latency metrics that reported proxied `LIST` requests as `GET`. ([#8081](https://github.com/karmada-io/karmada/pull/8081), @karmada-bot)
-- `karmada-search`: Corrected the scope labels for proxied requests in request metrics. ([#8081](https://github.com/karmada-io/karmada/pull/8081), @karmada-bot)
+- `karmada-search`: Fixed request count and latency metrics that reported proxied `LIST` requests as `GET`, and corrected the scope labels for proxied requests. ([#8081](https://github.com/karmada-io/karmada/pull/8081), @karmada-bot)
 
 #### Others
 - `Karmada`: Removed the workflow for publishing images to Huawei Cloud SWR (`swr.ap-southeast-1.myhuaweicloud.com/karmada`). Pull images for this release from Docker Hub (`docker.io/karmada`) instead. ([#8007](https://github.com/karmada-io/karmada/pull/8007), @RainbowMango)
