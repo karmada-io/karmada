@@ -76,10 +76,11 @@ type multiTemplateEstimationContext struct {
 // It uses MaxAvailableComponentSets to estimate capacity for workloads with multiple pod templates.
 func calculateMultiTemplateAvailableSets(ctx context.Context, estCtx multiTemplateEstimationContext) ([]workv1alpha2.TargetCluster, error) {
 	req := estimatorclient.ComponentSetEstimationRequest{
-		Clusters:         estCtx.clusters,
-		Components:       estCtx.spec.Components,
-		Namespace:        estCtx.spec.Resource.Namespace,
-		AssumedWorkloads: estCtx.assumedWorkloads,
+		Clusters:           estCtx.clusters,
+		Components:         estCtx.spec.Components,
+		Namespace:          estCtx.spec.Resource.Namespace,
+		AssumedWorkloads:   estCtx.assumedWorkloads,
+		AssignedComponents: estCtx.spec.Clusters,
 	}
 
 	namespacedKey := names.NamespacedKey(estCtx.spec.Resource.Namespace, estCtx.spec.Resource.Name)
