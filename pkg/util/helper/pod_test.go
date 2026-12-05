@@ -18,6 +18,7 @@ package helper
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -680,11 +681,36 @@ func TestGetDependenciesFromPodTemplate(t *testing.T) {
 	}
 	dependenciesPod.Spec.ServiceAccountName = "fake-sa"
 
+	multiDependenciesPod := helper.NewPod(namespace, podName)
+	var multiExpected []configv1alpha1.DependentObjectReference
+	for _, kind := range []string{"ConfigMap", "Secret"} {
+		for _, name := range []string{"a", "b", "c", "d", "e"} {
+			volume := corev1.Volume{Name: strings.ToLower(kind) + "-" + name}
+			if kind == "ConfigMap" {
+				volume.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}
+			} else {
+				volume.Secret = &corev1.SecretVolumeSource{SecretName: name}
+			}
+			multiDependenciesPod.Spec.Volumes = append(multiDependenciesPod.Spec.Volumes, volume)
+			multiExpected = append(multiExpected, configv1alpha1.DependentObjectReference{
+				APIVersion: "v1",
+				Kind:       kind,
+				Namespace:  namespace,
+				Name:       name,
+			})
+		}
+	}
+
 	tests := []struct {
 		name     string
 		pod      *corev1.Pod
 		expected []configv1alpha1.DependentObjectReference
 	}{
+		{
+			name:     "get dependencies from PodTemplate in a stable order",
+			pod:      multiDependenciesPod,
+			expected: multiExpected,
+		},
 		{
 			name:     "get dependencies from PodTemplate without dependencies",
 			pod:      emptyDependenciesPod,
