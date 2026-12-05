@@ -4,6 +4,8 @@
 # case3. OCIRepository with certSecretRef
 # case4. OCIRepository with duplicate secret references
 # case5. OCIRepository with no dependencies
+# case6. OCIRepository with serviceAccountName
+# case7. OCIRepository without serviceAccountName
 
 name: "OCIRepository with secretRef"
 description: "Should return Secret dependency from spec.secretRef"
@@ -102,3 +104,42 @@ desiredObj:
 operation: InterpretDependency
 output:
   dependencies: []
+---
+name: "OCIRepository with serviceAccountName"
+description: "Should return ServiceAccount dependency from spec.serviceAccountName"
+desiredObj:
+  apiVersion: source.toolkit.fluxcd.io/v1beta2
+  kind: OCIRepository
+  metadata:
+    name: sample
+    namespace: test-ocirepository
+  spec:
+    url: oci://ghcr.io/stefanprodan/manifests/podinfo
+    serviceAccountName: oci-sa
+operation: InterpretDependency
+output:
+  dependencies:
+    - apiVersion: v1
+      kind: ServiceAccount
+      name: oci-sa
+      namespace: test-ocirepository
+---
+name: "OCIRepository without serviceAccountName"
+description: "Should return Secret dependency and no ServiceAccount when spec.serviceAccountName is not set"
+desiredObj:
+  apiVersion: source.toolkit.fluxcd.io/v1beta2
+  kind: OCIRepository
+  metadata:
+    name: sample
+    namespace: test-ocirepository
+  spec:
+    url: oci://ghcr.io/stefanprodan/manifests/podinfo
+    secretRef:
+      name: oci-secret
+operation: InterpretDependency
+output:
+  dependencies:
+    - apiVersion: v1
+      kind: Secret
+      name: oci-secret
+      namespace: test-ocirepository
