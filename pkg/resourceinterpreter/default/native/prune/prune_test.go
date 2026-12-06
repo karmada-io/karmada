@@ -207,12 +207,16 @@ func TestRemoveIrrelevantField(t *testing.T) {
 			},
 		},
 		{
-			name: "preserve service clusterIP when managedFields are absent",
+			name: "deliberately preserve allocated-looking service clusterIP when managedFields are absent",
 			workload: &unstructured.Unstructured{
 				Object: map[string]any{
 					"kind": util.ServiceKind,
 					// The Work mutating webhook sees a workload already pruned by the binding
 					// controller, whose managedFields have been removed.
+					// 10.96.100.100 sits in the default service CIDR and looks allocated, but with
+					// no managedFields it may just as well be user-set. Preserving it is deliberate:
+					// dropping a user-set IP breaks the cluster silently, while propagating an
+					// allocated one fails visibly on the member API server.
 					"spec": map[string]any{
 						"clusterIP": "10.96.100.100",
 					},
