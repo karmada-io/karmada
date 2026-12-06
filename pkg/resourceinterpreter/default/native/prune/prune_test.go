@@ -97,18 +97,143 @@ func TestRemoveIrrelevantField(t *testing.T) {
 			},
 		},
 		{
-			name: "remove service irrelevant fields",
+			name: "remove API server allocated service clusterIP",
 			workload: &unstructured.Unstructured{
 				Object: map[string]any{
 					"kind": util.ServiceKind,
+					"metadata": map[string]any{
+						// An allocated clusterIP has no field manager owner, see the StackOverflow
+						// example linked in https://github.com/karmada-io/karmada/issues/8152.
+						"managedFields": []any{
+							map[string]any{
+								"apiVersion": "v1",
+								"fieldsType": "FieldsV1",
+								"fieldsV1": map[string]any{
+									"f:spec": map[string]any{
+										"f:ports":    map[string]any{},
+										"f:selector": map[string]any{},
+										"f:type":     map[string]any{},
+									},
+								},
+								"manager":   "kubectl-create",
+								"operation": "Update",
+							},
+						},
+					},
 					"spec": map[string]any{
 						"clusterIP":  "10.10.10.10",
-						"clusterIPs": []string{"10.10.10.10"},
+						"clusterIPs": []any{"10.10.10.10"},
+						"selector":   map[string]any{"app": "foo"},
 					},
 				},
 			},
 			extraHooks: nil,
 			unexpectedFields: []field{
+				{"spec", "clusterIP"},
+				{"spec", "clusterIPs"},
+			},
+			shouldNotRemoveFields: []field{
+				{"spec", "selector"},
+			},
+		},
+		{
+			name: "preserve user-set service clusterIP",
+			workload: &unstructured.Unstructured{
+				Object: map[string]any{
+					"kind": util.ServiceKind,
+					"metadata": map[string]any{
+						"managedFields": []any{
+							map[string]any{
+								"apiVersion": "v1",
+								"fieldsType": "FieldsV1",
+								"fieldsV1": map[string]any{
+									"f:spec": map[string]any{
+										"f:clusterIP": map[string]any{},
+										"f:selector":  map[string]any{},
+									},
+								},
+								"manager":   "kubectl-client-side-apply",
+								"operation": "Update",
+							},
+						},
+					},
+					"spec": map[string]any{
+						// clusterIPs is derived by the API server from clusterIP, hence not owned.
+						"clusterIP":  "10.96.100.100",
+						"clusterIPs": []any{"10.96.100.100"},
+						"selector":   map[string]any{"app": "foo"},
+					},
+				},
+			},
+			unexpectedFields: []field{
+				{"spec", "clusterIPs"},
+			},
+			shouldNotRemoveFields: []field{
+				{"spec", "clusterIP"},
+				{"spec", "selector"},
+			},
+		},
+		{
+			name: "preserve user-set service clusterIPs",
+			workload: &unstructured.Unstructured{
+				Object: map[string]any{
+					"kind": util.ServiceKind,
+					"metadata": map[string]any{
+						"managedFields": []any{
+							map[string]any{
+								"fieldsType": "FieldsV1",
+								"fieldsV1": map[string]any{
+									"f:spec": map[string]any{
+										"f:clusterIPs": map[string]any{},
+									},
+								},
+								"manager":   "kubectl-client-side-apply",
+								"operation": "Apply",
+							},
+						},
+					},
+					"spec": map[string]any{
+						"clusterIP":  "10.96.100.100",
+						"clusterIPs": []any{"10.96.100.100", "fd00::100"},
+					},
+				},
+			},
+			unexpectedFields: []field{
+				// clusterIP is derived by the API server from clusterIPs, hence not owned.
+				{"spec", "clusterIP"},
+			},
+			shouldNotRemoveFields: []field{
+				{"spec", "clusterIPs"},
+			},
+		},
+		{
+			name: "preserve service clusterIP when managedFields are absent",
+			workload: &unstructured.Unstructured{
+				Object: map[string]any{
+					"kind": util.ServiceKind,
+					// The Work mutating webhook sees a workload already pruned by the binding
+					// controller, whose managedFields have been removed.
+					"spec": map[string]any{
+						"clusterIP": "10.96.100.100",
+					},
+				},
+			},
+			shouldNotRemoveFields: []field{
+				{"spec", "clusterIP"},
+			},
+		},
+		{
+			name: "preserve headless service clusterIP",
+			workload: &unstructured.Unstructured{
+				Object: map[string]any{
+					"kind": util.ServiceKind,
+					"spec": map[string]any{
+						"clusterIP":  "None",
+						"clusterIPs": []any{"None"},
+					},
+				},
+			},
+			shouldNotRemoveFields: []field{
 				{"spec", "clusterIP"},
 				{"spec", "clusterIPs"},
 			},
