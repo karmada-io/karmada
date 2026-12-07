@@ -123,9 +123,39 @@ jobs:
           export CLUSTER_VERSION=kindest/node:${{ matrix.k8s }}
           hack/setup-dev-base.sh
           export KUBECONFIG=~/.kube/karmada.config
-          
+
+          # Pre-create karmada-system and karmada-cluster on the host cluster to verify
+          # that uninstalling the chart does not delete host namespaces.
+          kubectl create namespace karmada-system
+          kubectl create namespace karmada-cluster
+
           ct install --target-branch ${{ github.event.repository.default_branch }} --charts charts/karmada --debug --helm-extra-set-args '--set components={search,metricsAdapter,descheduler},apiServer.hostNetwork=true' --helm-extra-args "--timeout 800s" --skip-clean-up
           kubectl get pods -A
+
+          helm_releases=$(helm list -A --no-headers)
+          read -r release_name release_ns < <(awk '$1 ~ /^karmada-/ {print $1, $2; exit}' <<< "${helm_releases}") || true
+          if [[ -z "${release_name}" || -z "${release_ns}" ]]; then
+            echo "ERROR: failed to find installed karmada release" >&2
+            exit 1
+          fi
+
+          helm uninstall "${release_name}" --namespace "${release_ns}" --timeout 300s
+
+          for ns in karmada-system karmada-cluster "${release_ns}"; do
+            deletion_ts=$(kubectl get namespace "${ns}" -o jsonpath='{.metadata.deletionTimestamp}')
+            if [[ -n "${deletion_ts}" ]]; then
+              echo "ERROR: host namespace ${ns} is terminating (${deletion_ts})" >&2
+              exit 1
+            fi
+          done
+
+          resources=$(kubectl get configmap,secret -n "${release_ns}" -o name)
+          leftover=$(grep -E "^(configmap|secret)/${release_name}-" <<< "${resources}" || true)
+          if [[ -n "${leftover}" ]]; then
+            echo "ERROR: leftover hook resources in ${release_ns}:" >&2
+            echo "${leftover}" >&2
+            exit 1
+          fi
 
       - name: Run karmada-operator chart installation test
         run: |
