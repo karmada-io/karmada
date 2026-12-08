@@ -139,6 +139,15 @@ jobs:
             exit 1
           fi
 
+          hook_rbac=$(kubectl get "serviceaccount/${release_name}-hook-job" -n "${release_ns}" \
+            "clusterrole/${release_name}-hook-job" "clusterrolebinding/${release_name}-hook-job" \
+            --ignore-not-found -o name)
+          if [[ -n "${hook_rbac}" ]]; then
+            echo "ERROR: hook RBAC resources left after install:" >&2
+            echo "${hook_rbac}" >&2
+            exit 1
+          fi
+
           helm uninstall "${release_name}" --namespace "${release_ns}" --timeout 300s
 
           for ns in karmada-system karmada-cluster "${release_ns}"; do
@@ -153,6 +162,16 @@ jobs:
           leftover=$(grep -E "^(configmap|secret)/${release_name}-" <<< "${resources}" || true)
           if [[ -n "${leftover}" ]]; then
             echo "ERROR: leftover hook resources in ${release_ns}:" >&2
+            echo "${leftover}" >&2
+            exit 1
+          fi
+
+          leftover=$(kubectl get "serviceaccount/${release_name}-hook-job" -n "${release_ns}" \
+            "serviceaccount/${release_name}-static-resource" "role/${release_name}-static-resource" \
+            "rolebinding/${release_name}-static-resource" "clusterrole/${release_name}-hook-job" \
+            "clusterrolebinding/${release_name}-hook-job" --ignore-not-found -o name)
+          if [[ -n "${leftover}" ]]; then
+            echo "ERROR: leftover RBAC resources after uninstall:" >&2
             echo "${leftover}" >&2
             exit 1
           fi

@@ -1,6 +1,42 @@
 {{- $name := include "karmada.name" . -}}
 {{- $namespace := include "karmada.namespace" . -}}
 {{- if eq .Values.installMode "host" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-static-resource
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "karmada.staticResourceJob.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-static-resource
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "karmada.staticResourceJob.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-static-resource
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "karmada.staticResourceJob.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-static-resource
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-static-resource
+    namespace: {{ $namespace }}
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -29,7 +65,7 @@ spec:
       nodeSelector:
       {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ $name }}-hook-job
+      serviceAccountName: {{ $name }}-static-resource
       restartPolicy: Never
       containers:
       - name: post-install
