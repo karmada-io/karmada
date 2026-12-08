@@ -87,6 +87,10 @@ type ComponentSetEstimationRequest struct {
 	// to avoid over-commitment during back-to-back scheduling cycles.
 	// +optional
 	AssumedWorkloads map[string][]AssumedWorkload
+	// ScheduledClusters represents the clusters that the workload has already been scheduled to.
+	// In scale-up scenarios, we only need to consider the components that have not yet been assigned.
+	// +optional
+	ScheduledClusters []workv1alpha2.TargetCluster
 }
 
 // ComponentSetEstimationResponse represents how many complete component sets a cluster can accommodate.

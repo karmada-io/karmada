@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/estimator/pb"
 	estimatorservice "github.com/karmada-io/karmada/pkg/estimator/service"
@@ -36,9 +37,10 @@ import (
 // It avoids testify/mock's Arguments.Diff, which formats proto messages via %v and
 // triggers a lazyInitOnce deadlock caused by the incomplete rawDescGZIP in estimator.pb.go.
 type fakeEstimatorClient struct {
-	capturedReq *pb.MaxAvailableReplicasRequest
-	maxReplicas int32
-	err         error
+	capturedReq          *pb.MaxAvailableReplicasRequest
+	capturedComponentReq *pb.MaxAvailableComponentSetsRequest
+	maxReplicas          int32
+	err                  error
 }
 
 func (f *fakeEstimatorClient) MaxAvailableReplicas(_ context.Context, in *pb.MaxAvailableReplicasRequest, _ ...grpc.CallOption) (*pb.MaxAvailableReplicasResponse, error) {
@@ -49,8 +51,9 @@ func (f *fakeEstimatorClient) MaxAvailableReplicas(_ context.Context, in *pb.Max
 	return &pb.MaxAvailableReplicasResponse{MaxReplicas: f.maxReplicas}, nil
 }
 
-func (f *fakeEstimatorClient) MaxAvailableComponentSets(_ context.Context, _ *pb.MaxAvailableComponentSetsRequest, _ ...grpc.CallOption) (*pb.MaxAvailableComponentSetsResponse, error) {
-	return nil, nil
+func (f *fakeEstimatorClient) MaxAvailableComponentSets(_ context.Context, in *pb.MaxAvailableComponentSetsRequest, _ ...grpc.CallOption) (*pb.MaxAvailableComponentSetsResponse, error) {
+	f.capturedComponentReq = in
+	return &pb.MaxAvailableComponentSetsResponse{MaxSets: 2}, nil
 }
 
 func (f *fakeEstimatorClient) GetUnschedulableReplicas(_ context.Context, _ *pb.UnschedulableReplicasRequest, _ ...grpc.CallOption) (*pb.UnschedulableReplicasResponse, error) {
@@ -59,6 +62,51 @@ func (f *fakeEstimatorClient) GetUnschedulableReplicas(_ context.Context, _ *pb.
 
 // compile-time check
 var _ estimatorservice.EstimatorClient = (*fakeEstimatorClient)(nil)
+
+func TestSchedulerEstimator_MaxAvailableComponentSets(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		assignedReplicas int32
+		wantDelta        int32
+		wantAssignedSets int32
+	}{
+		{name: "scale up sends only the delta", assignedReplicas: 2, wantDelta: 1, wantAssignedSets: 2},
+		{name: "scale down skips the RPC", assignedReplicas: 4, wantAssignedSets: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assignedClient, otherClient := &fakeEstimatorClient{}, &fakeEstimatorClient{}
+			cache := NewSchedulerEstimatorCache()
+			cache.AddCluster("assigned", nil, assignedClient)
+			cache.AddCluster("other", nil, otherClient)
+			assigned, other := &clusterv1alpha1.Cluster{}, &clusterv1alpha1.Cluster{}
+			assigned.Name, other.Name = "assigned", "other"
+			estimator := NewSchedulerEstimator(cache, 5*time.Second)
+			got, err := estimator.MaxAvailableComponentSets(context.Background(), ComponentSetEstimationRequest{
+				Clusters:   []*clusterv1alpha1.Cluster{assigned, other},
+				Components: []workv1alpha2.Component{{Name: "worker", Replicas: 3}},
+				ScheduledClusters: []workv1alpha2.TargetCluster{{
+					Name:       assigned.Name,
+					Components: []workv1alpha2.TargetComponent{{Name: "worker", Replicas: tt.assignedReplicas}},
+				}},
+			})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []ComponentSetEstimationResponse{
+				{Name: assigned.Name, Sets: tt.wantAssignedSets},
+				{Name: other.Name, Sets: 2},
+			}, got)
+			require.NotNil(t, otherClient.capturedComponentReq)
+			require.Len(t, otherClient.capturedComponentReq.Components, 1)
+			assert.EqualValues(t, 3, otherClient.capturedComponentReq.Components[0].Replicas)
+			if tt.wantDelta == 0 {
+				assert.Nil(t, assignedClient.capturedComponentReq)
+			} else {
+				require.NotNil(t, assignedClient.capturedComponentReq)
+				require.Len(t, assignedClient.capturedComponentReq.Components, 1)
+				assert.Equal(t, tt.wantDelta, assignedClient.capturedComponentReq.Components[0].Replicas)
+			}
+		})
+	}
+}
 
 func Test_toAssumedWorkload(t *testing.T) {
 	tests := []struct {
