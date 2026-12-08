@@ -446,7 +446,7 @@ func TestController_RemovePullClusterWithWorks(t *testing.T) {
 
 func testRemoveReadyPullClusterWithWorks(t *testing.T) {
 	ctx := context.Background()
-	c, execSpace := newPullClusterCleanupFixture(t, ctx, true)
+	c, execSpace := newPullClusterCleanupFixture(ctx, t, true)
 
 	res, err := c.Reconcile(ctx, pullClusterTestRequest())
 	if err != nil {
@@ -458,12 +458,12 @@ func testRemoveReadyPullClusterWithWorks(t *testing.T) {
 	}
 
 	// Execution space must still exist without deletionTimestamp so the agent's Role stays intact.
-	if ns := getTestNamespace(t, ctx, c, execSpace); !ns.DeletionTimestamp.IsZero() {
+	if ns := getTestNamespace(ctx, t, c, execSpace); !ns.DeletionTimestamp.IsZero() {
 		t.Fatalf("expected execution space %s not to be marked for deletion while works remain", execSpace)
 	}
 
 	// Work should now be marked for deletion with its finalizer preserved for the agent.
-	work := getTestWork(t, ctx, c, execSpace, pullClusterTestWorkName)
+	work := getTestWork(ctx, t, c, execSpace, pullClusterTestWorkName)
 	if work.DeletionTimestamp.IsZero() {
 		t.Fatalf("expected %s to have a DeletionTimestamp", pullClusterTestWorkName)
 	}
@@ -478,25 +478,25 @@ func testRemoveReadyPullClusterWithWorks(t *testing.T) {
 	if _, err := c.Reconcile(ctx, pullClusterTestRequest()); err != nil {
 		t.Fatalf("Reconcile() after work cleanup unexpected error: %v", err)
 	}
-	expectTestNamespaceDeleted(t, ctx, c, execSpace)
+	expectTestNamespaceDeleted(ctx, t, c, execSpace)
 }
 
 func testRemoveNotReadyPullClusterWithWorks(t *testing.T) {
 	ctx := context.Background()
-	c, execSpace := newPullClusterCleanupFixture(t, ctx, false)
+	c, execSpace := newPullClusterCleanupFixture(ctx, t, false)
 
 	if _, err := c.Reconcile(ctx, pullClusterTestRequest()); err != nil {
 		t.Fatalf("Reconcile() unexpected error: %v", err)
 	}
 
-	work := getTestWork(t, ctx, c, execSpace, pullClusterTestWorkName)
+	work := getTestWork(ctx, t, c, execSpace, pullClusterTestWorkName)
 	if len(work.Finalizers) != 0 {
 		t.Fatalf("expected finalizers stripped on not-ready pull cluster, got %v", work.Finalizers)
 	}
-	expectTestNamespaceDeleted(t, ctx, c, execSpace)
+	expectTestNamespaceDeleted(ctx, t, c, execSpace)
 }
 
-func newPullClusterCleanupFixture(t *testing.T, ctx context.Context, ready bool) (*Controller, string) {
+func newPullClusterCleanupFixture(ctx context.Context, t *testing.T, ready bool) (*Controller, string) {
 	t.Helper()
 
 	c := newClusterController()
@@ -554,7 +554,7 @@ func pullClusterTestRequest() controllerruntime.Request {
 	return controllerruntime.Request{NamespacedName: types.NamespacedName{Name: pullClusterTestName}}
 }
 
-func getTestNamespace(t *testing.T, ctx context.Context, c *Controller, name string) *corev1.Namespace {
+func getTestNamespace(ctx context.Context, t *testing.T, c *Controller, name string) *corev1.Namespace {
 	t.Helper()
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, ns); err != nil {
@@ -563,7 +563,7 @@ func getTestNamespace(t *testing.T, ctx context.Context, c *Controller, name str
 	return ns
 }
 
-func getTestWork(t *testing.T, ctx context.Context, c *Controller, namespace, name string) *workv1alpha1.Work {
+func getTestWork(ctx context.Context, t *testing.T, c *Controller, namespace, name string) *workv1alpha1.Work {
 	t.Helper()
 	work := &workv1alpha1.Work{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, work); err != nil {
@@ -572,7 +572,7 @@ func getTestWork(t *testing.T, ctx context.Context, c *Controller, namespace, na
 	return work
 }
 
-func expectTestNamespaceDeleted(t *testing.T, ctx context.Context, c *Controller, name string) {
+func expectTestNamespaceDeleted(ctx context.Context, t *testing.T, c *Controller, name string) {
 	t.Helper()
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected execution space %s to be deleted, got err=%v", name, err)
