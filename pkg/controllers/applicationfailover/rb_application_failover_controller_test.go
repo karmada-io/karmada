@@ -94,6 +94,63 @@ func TestRBApplicationFailoverController_Reconcile(t *testing.T) {
 		assert.Equal(t, controllerruntime.Result{}, res)
 		assert.Equal(t, nil, err)
 	})
+
+	t.Run("tolerationSeconds is 0 evicts on first reconcile", func(t *testing.T) {
+		tolerationSeconds := int32(0)
+		binding := &workv1alpha2.ResourceBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "binding",
+				Namespace: "default",
+			},
+			Spec: workv1alpha2.ResourceBindingSpec{
+				PropagateDeps: true,
+				Resource: workv1alpha2.ObjectReference{
+					APIVersion: "apps/v1",
+					Kind:       "Deployment",
+					Namespace:  "default",
+					Name:       "app",
+				},
+				Failover: &policyv1alpha1.FailoverBehavior{
+					Application: &policyv1alpha1.ApplicationFailoverBehavior{
+						PurgeMode: policyv1alpha1.PurgeModeDirectly,
+						DecisionConditions: policyv1alpha1.DecisionConditions{
+							TolerationSeconds: &tolerationSeconds,
+						},
+					},
+				},
+				Clusters: []workv1alpha2.TargetCluster{
+					{Name: "member1", Replicas: 1},
+					{Name: "member2", Replicas: 1},
+				},
+			},
+			Status: workv1alpha2.ResourceBindingStatus{
+				AggregatedStatus: []workv1alpha2.AggregatedStatusItem{
+					{ClusterName: "member1", Health: workv1alpha2.ResourceHealthy},
+					{ClusterName: "member2", Health: workv1alpha2.ResourceUnhealthy},
+				},
+			},
+		}
+
+		c := generateRBApplicationFailoverController()
+		c.ResourceInterpreter = &fakeHealthInterpreter{}
+		assert.NoError(t, c.Client.Create(context.Background(), binding))
+
+		req := controllerruntime.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      "binding",
+				Namespace: "default",
+			},
+		}
+		res, err := c.Reconcile(context.Background(), req)
+		assert.NoError(t, err)
+		assert.Equal(t, controllerruntime.Result{}, res)
+
+		got := &workv1alpha2.ResourceBinding{}
+		assert.NoError(t, c.Client.Get(context.Background(), req.NamespacedName, got))
+		if assert.Len(t, got.Spec.GracefulEvictionTasks, 1) {
+			assert.Equal(t, "member2", got.Spec.GracefulEvictionTasks[0].FromCluster)
+		}
+	})
 }
 
 func TestRBApplicationFailoverController_detectFailure(t *testing.T) {
@@ -145,6 +202,27 @@ func TestRBApplicationFailoverController_detectFailure(t *testing.T) {
 		duration, needEvictClusters := c.detectFailure(clusters, &tolerationSeconds, key)
 		assert.Equal(t, int32(0), duration)
 		assert.Equal(t, []string(nil), needEvictClusters)
+	})
+
+	t.Run("tolerationSeconds is 0 on first observation", func(t *testing.T) {
+		clusters := []string{cluster1, cluster2}
+		tolerationSeconds := int32(0)
+
+		c := generateRBApplicationFailoverController()
+		duration, needEvictClusters := c.detectFailure(clusters, &tolerationSeconds, key)
+		assert.Equal(t, int32(0), duration)
+		assert.Equal(t, []string{cluster1, cluster2}, needEvictClusters)
+	})
+
+	t.Run("tolerationSeconds is 0 on subsequent observation", func(t *testing.T) {
+		clusters := []string{cluster1}
+		tolerationSeconds := int32(0)
+
+		c := generateRBApplicationFailoverController()
+		c.workloadUnhealthyMap.setTimeStamp(key, cluster1)
+		duration, needEvictClusters := c.detectFailure(clusters, &tolerationSeconds, key)
+		assert.Equal(t, int32(0), duration)
+		assert.Equal(t, []string{cluster1}, needEvictClusters)
 	})
 }
 
@@ -198,6 +276,28 @@ func TestRBApplicationFailoverController_syncBinding(t *testing.T) {
 	dur, err := c.syncBinding(context.Background(), binding)
 	assert.Equal(t, 5*time.Second, dur)
 	assert.NoError(t, err)
+
+	t.Run("tolerationSeconds is 0 evicts immediately", func(t *testing.T) {
+		zeroToleration := int32(0)
+		zeroBinding := binding.DeepCopy()
+		zeroBinding.Name = "binding-zero"
+		zeroBinding.Spec.Clusters = []workv1alpha2.TargetCluster{
+			{Name: "member1", Replicas: 1},
+			{Name: "member2", Replicas: 2},
+		}
+		zeroBinding.Spec.Failover.Application.PurgeMode = policyv1alpha1.PurgeModeDirectly
+		zeroBinding.Spec.Failover.Application.DecisionConditions.TolerationSeconds = &zeroToleration
+
+		c2 := generateRBApplicationFailoverController()
+		assert.NoError(t, c2.Client.Create(context.Background(), zeroBinding))
+
+		dur2, err2 := c2.syncBinding(context.Background(), zeroBinding)
+		assert.NoError(t, err2)
+		assert.Equal(t, time.Duration(0), dur2)
+		if assert.Len(t, zeroBinding.Spec.GracefulEvictionTasks, 1) {
+			assert.Equal(t, "member2", zeroBinding.Spec.GracefulEvictionTasks[0].FromCluster)
+		}
+	})
 }
 
 func TestRBApplicationFailoverController_evictBinding(t *testing.T) {
