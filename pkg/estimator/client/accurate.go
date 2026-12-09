@@ -72,7 +72,12 @@ func (se *SchedulerEstimator) MaxAvailableComponentSets(
 	req ComponentSetEstimationRequest,
 ) ([]ComponentSetEstimationResponse, error) {
 	return getClusterComponentSetsConcurrently(parentCtx, req.Clusters, se.timeout, func(ctx context.Context, cluster string) (int32, error) {
-		return se.maxAvailableComponentSets(ctx, cluster, req.Namespace, req.Components, req.AssumedWorkloads[cluster])
+		components := getScaleUpComponentDeltas(req.Components, req.ScheduledClusters, cluster)
+		if len(components) == 0 {
+			// No additional replicas need to be placed.
+			return 1, nil
+		}
+		return se.maxAvailableComponentSets(ctx, cluster, req.Namespace, components, req.AssumedWorkloads[cluster])
 	})
 }
 
