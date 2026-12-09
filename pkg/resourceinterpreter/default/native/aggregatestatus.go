@@ -620,6 +620,10 @@ type pdbMemberCondition struct {
 	condition   *metav1.Condition
 }
 
+// aggregatePodDisruptionBudgetStatus sums the member counters and collects
+// DisruptedPods under "<cluster>/<pod>" keys. It merges the member
+// DisruptionAllowed conditions into at most one condition with
+// mergePodDisruptionBudgetCondition.
 func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggregatedStatusItems []workv1alpha2.AggregatedStatusItem) (*unstructured.Unstructured, error) {
 	pdb := &policyv1.PodDisruptionBudget{}
 	err := helper.ConvertToTypedObject(object, pdb)
@@ -633,6 +637,8 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 	memberConditions := make([]pdbMemberCondition, 0, len(aggregatedStatusItems))
 	for _, item := range aggregatedStatusItems {
 		if item.Status == nil {
+			// An item with no status adds nothing to the counters. Do not skip it:
+			// it still counts as missing data for the merged condition (rule 2).
 			memberConditions = append(memberConditions, pdbMemberCondition{clusterName: item.ClusterName})
 			continue
 		}
@@ -665,6 +671,9 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 		newStatus.Conditions = []metav1.Condition{*merged}
 	}
 
+	// Keep reflect.DeepEqual instead of equality.Semantic.DeepEqual, which treats
+	// nil and empty slices and maps as equal. That would return the input as is
+	// and preserve a raw shape such as conditions: [] with absent zero counters.
 	if reflect.DeepEqual(pdb.Status, *newStatus) {
 		klog.V(3).Infof("ignore update pdb(%s/%s) status as up to date", pdb.Namespace, pdb.Name)
 		return object, nil
