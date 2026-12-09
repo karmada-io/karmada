@@ -25,14 +25,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/estimator/pb"
 	estimatorservice "github.com/karmada-io/karmada/pkg/estimator/service"
+	"github.com/karmada-io/karmada/pkg/util"
 )
 
 // fakeEstimatorClient is a hand-written stub for estimatorservice.EstimatorClient.
@@ -43,6 +47,7 @@ type fakeEstimatorClient struct {
 	capturedComponentReq *pb.MaxAvailableComponentSetsRequest
 	maxReplicas          int32
 	err                  error
+	selectVictims        func(context.Context, *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error)
 }
 
 func (f *fakeEstimatorClient) MaxAvailableReplicas(_ context.Context, in *pb.MaxAvailableReplicasRequest, _ ...grpc.CallOption) (*pb.MaxAvailableReplicasResponse, error) {
@@ -62,12 +67,208 @@ func (f *fakeEstimatorClient) GetUnschedulableReplicas(_ context.Context, _ *pb.
 	return nil, nil
 }
 
-func (f *fakeEstimatorClient) SelectVictims(_ context.Context, _ *pb.SelectVictimsRequest, _ ...grpc.CallOption) (*pb.SelectVictimsResponse, error) {
+func (f *fakeEstimatorClient) SelectVictims(ctx context.Context, req *pb.SelectVictimsRequest, _ ...grpc.CallOption) (*pb.SelectVictimsResponse, error) {
+	if f.selectVictims != nil {
+		return f.selectVictims(ctx, req)
+	}
 	return nil, status.Error(codes.Unimplemented, "SelectVictims is not implemented by fakeEstimatorClient")
 }
 
 // compile-time check
 var _ estimatorservice.EstimatorClient = (*fakeEstimatorClient)(nil)
+
+func TestSchedulerEstimator_SelectVictims(t *testing.T) {
+	req := VictimSelectionRequest{
+		Cluster:            "member1",
+		PreemptorNamespace: "preemptor-ns",
+		PreemptorComponents: []workv1alpha2.Component{
+			{
+				Name: "worker", Replicas: 3,
+				ReplicaRequirements: &workv1alpha2.ComponentReplicaRequirements{
+					ResourceRequest:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")},
+					PriorityClassName: "high",
+					NodeClaim: &workv1alpha2.NodeClaim{
+						NodeSelector: map[string]string{"pool": "worker"},
+						Tolerations:  []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
+					},
+				},
+			},
+			{Name: "manager", Replicas: 1},
+		},
+		Candidates: []VictimCandidate{
+			{
+				Binding: types.NamespacedName{Namespace: "ns1", Name: "victim"},
+				PodSelectors: []metav1.LabelSelector{
+					{MatchLabels: map[string]string{"app": "worker"}},
+					{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{"manager"}}}},
+				},
+			},
+			{Binding: types.NamespacedName{Namespace: "ns2", Name: "victim"}},
+			{Binding: types.NamespacedName{Namespace: "ns1", Name: "other"}},
+		},
+	}
+	fake := &fakeEstimatorClient{selectVictims: func(ctx context.Context, got *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error) {
+		assert.Equal(t, req.Cluster, got.Cluster)
+		assert.Equal(t, req.PreemptorNamespace, got.PreemptorNamespace)
+		require.Len(t, got.PreemptorComponents, 2)
+		for i, component := range req.PreemptorComponents {
+			assert.Equal(t, component.Name, got.PreemptorComponents[i].Name)
+			assert.Equal(t, component.Replicas, got.PreemptorComponents[i].Replicas)
+		}
+		require.Nil(t, got.PreemptorComponents[1].ReplicaRequirements)
+		requirements := got.PreemptorComponents[0].ReplicaRequirements
+		require.NotNil(t, requirements)
+		resources, err := requirements.UnmarshalResourceRequest()
+		require.NoError(t, err)
+		assert.Equal(t, req.PreemptorComponents[0].ReplicaRequirements.ResourceRequest, resources)
+		assert.Equal(t, "high", requirements.PriorityClassName)
+		require.NotNil(t, requirements.NodeClaim)
+		assert.Equal(t, map[string]string{"pool": "worker"}, requirements.NodeClaim.NodeSelector)
+		tolerations, err := requirements.NodeClaim.UnmarshalTolerations()
+		require.NoError(t, err)
+		assert.Equal(t, req.PreemptorComponents[0].ReplicaRequirements.NodeClaim.Tolerations, tolerations)
+		require.Len(t, got.Candidates, len(req.Candidates))
+		for i, candidate := range req.Candidates {
+			assert.Equal(t, candidate.Binding.Namespace, got.Candidates[i].Namespace)
+			assert.Equal(t, candidate.Binding.Name, got.Candidates[i].BindingName)
+			selectors, err := got.Candidates[i].UnmarshalPodSelectors()
+			require.NoError(t, err)
+			assert.Equal(t, candidate.PodSelectors, selectors)
+		}
+		md, _ := metadata.FromOutgoingContext(ctx)
+		assert.Equal(t, []string{"preemptor-ns/preemptor"}, md.Get(string(util.ContextKeyObject)))
+		assert.Equal(t, []string{"existing"}, md.Get("request-id"))
+		return &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: []*pb.SelectedVictim{
+			{Namespace: "ns1", BindingName: "other"},
+			{Namespace: "ns2", BindingName: "victim"},
+		}}, nil
+	}}
+	cache := NewSchedulerEstimatorCache()
+	cache.AddCluster(req.Cluster, nil, fake)
+	estimator := NewSchedulerEstimator(cache, time.Second)
+	ctx := context.WithValue(context.Background(), util.ContextKeyObject, "preemptor-ns/preemptor")
+	ctx = metadata.AppendToOutgoingContext(ctx, "request-id", "existing")
+	got, err := estimator.SelectVictims(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, VictimSelectionResponse{Feasible: true, SelectedVictims: []types.NamespacedName{
+		{Namespace: "ns1", Name: "other"},
+		{Namespace: "ns2", Name: "victim"},
+	}}, got)
+}
+
+func TestSchedulerEstimator_SelectVictimsResponse(t *testing.T) {
+	victim := &pb.SelectedVictim{Namespace: "ns1", BindingName: "victim"}
+	for _, tt := range []struct {
+		name     string
+		response *pb.SelectVictimsResponse
+		want     VictimSelectionResponse
+		wantErr  string
+	}{
+		{name: "infeasible", response: &pb.SelectVictimsResponse{}},
+		{name: "feasible without victims", response: &pb.SelectVictimsResponse{Feasible: true}, want: VictimSelectionResponse{Feasible: true}},
+		{name: "nil response", wantErr: "nil response"},
+		{name: "infeasible with victims", response: &pb.SelectVictimsResponse{SelectedVictims: []*pb.SelectedVictim{victim}}, wantErr: "infeasible"},
+		{name: "nil victim after valid victim", response: &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: []*pb.SelectedVictim{victim, nil}}, wantErr: "nil victim"},
+		{name: "unknown binding", response: &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: []*pb.SelectedVictim{victim, {Namespace: "ns1", BindingName: "other"}}}, wantErr: "unknown"},
+		{name: "wrong namespace", response: &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: []*pb.SelectedVictim{{Namespace: "ns2", BindingName: "victim"}}}, wantErr: "unknown"},
+		{name: "duplicate victim", response: &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: []*pb.SelectedVictim{victim, victim}}, wantErr: "duplicate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewSchedulerEstimatorCache()
+			cache.AddCluster("member1", nil, &fakeEstimatorClient{selectVictims: func(context.Context, *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error) {
+				return tt.response, nil
+			}})
+			estimator := NewSchedulerEstimator(cache, time.Second)
+			got, err := estimator.SelectVictims(context.Background(), VictimSelectionRequest{
+				Cluster:    "member1",
+				Candidates: []VictimCandidate{{Binding: types.NamespacedName{Namespace: "ns1", Name: "victim"}}},
+			})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.ErrorContains(t, err, "member1")
+				assert.ErrorContains(t, err, "SelectVictims")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, got, "invalid responses must not return partial victims")
+		})
+	}
+}
+
+func TestSchedulerEstimator_SelectVictimsErrors(t *testing.T) {
+	rpcErr := status.Error(codes.Unavailable, "estimator unavailable")
+	for _, tt := range []struct {
+		name      string
+		client    *fakeEstimatorClient
+		wantErr   string
+		wantCause error
+	}{
+		{name: "missing client", wantErr: "does not exist in estimator cache"},
+		{name: "old server", client: &fakeEstimatorClient{}, wantErr: "Unimplemented"},
+		{name: "RPC failure discards response", client: &fakeEstimatorClient{selectVictims: func(context.Context, *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error) {
+			return &pb.SelectVictimsResponse{Feasible: true}, rpcErr
+		}}, wantErr: "estimator unavailable", wantCause: rpcErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewSchedulerEstimatorCache()
+			if tt.client != nil {
+				cache.AddCluster("member1", nil, tt.client)
+			}
+			got, err := NewSchedulerEstimator(cache, time.Second).SelectVictims(context.Background(), VictimSelectionRequest{Cluster: "member1"})
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.ErrorContains(t, err, "member1")
+			assert.ErrorContains(t, err, "SelectVictims")
+			if tt.wantCause != nil {
+				assert.ErrorIs(t, err, tt.wantCause)
+			}
+			assert.Equal(t, VictimSelectionResponse{}, got)
+		})
+	}
+}
+
+func TestSchedulerEstimator_SelectVictimsContext(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		timeout        time.Duration
+		parentDeadline bool
+		cancelParent   bool
+		wantErr        error
+	}{
+		{name: "configured timeout", timeout: 20 * time.Millisecond, wantErr: context.DeadlineExceeded},
+		{name: "earlier parent deadline", timeout: time.Minute, parentDeadline: true, wantErr: context.DeadlineExceeded},
+		{name: "parent cancellation", timeout: time.Minute, cancelParent: true, wantErr: context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.parentDeadline {
+				var deadlineCancel context.CancelFunc
+				parent, deadlineCancel = context.WithTimeout(parent, 20*time.Millisecond)
+				defer deadlineCancel()
+			}
+			before := time.Now()
+			cache := NewSchedulerEstimatorCache()
+			cache.AddCluster("member1", nil, &fakeEstimatorClient{selectVictims: func(ctx context.Context, _ *pb.SelectVictimsRequest) (*pb.SelectVictimsResponse, error) {
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok, "the RPC must have a deadline")
+				if tt.parentDeadline {
+					want, _ := parent.Deadline()
+					assert.Equal(t, want, deadline)
+				} else {
+					assert.WithinRange(t, deadline, before.Add(tt.timeout), time.Now().Add(tt.timeout))
+				}
+				if tt.cancelParent {
+					cancel()
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}})
+			got, err := NewSchedulerEstimator(cache, tt.timeout).SelectVictims(parent, VictimSelectionRequest{Cluster: "member1"})
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, VictimSelectionResponse{}, got)
+		})
+	}
+}
 
 func TestSchedulerEstimator_MaxAvailableComponentSets(t *testing.T) {
 	for _, tt := range []struct {

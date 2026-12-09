@@ -18,11 +18,14 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"google.golang.org/grpc/metadata"
+	"k8s.io/apimachinery/pkg/types"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -79,6 +82,80 @@ func (se *SchedulerEstimator) MaxAvailableComponentSets(
 		}
 		return se.maxAvailableComponentSets(ctx, cluster, req.Namespace, components, req.AssumedWorkloads[cluster])
 	})
+}
+
+// SelectVictims calls the target cluster's estimator with the configured timeout.
+// Errors return no usable result; infeasibility is a successful response with Feasible=false.
+func (se *SchedulerEstimator) SelectVictims(parentCtx context.Context, req VictimSelectionRequest) (VictimSelectionResponse, error) {
+	if u, ok := parentCtx.Value(util.ContextKeyObject).(string); ok {
+		parentCtx = metadata.AppendToOutgoingContext(parentCtx, string(util.ContextKeyObject), u)
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, se.timeout)
+	defer cancel()
+
+	client, err := se.cache.GetClient(req.Cluster)
+	if err != nil {
+		return VictimSelectionResponse{}, fmt.Errorf("SelectVictims cluster(%s): %w", req.Cluster, err)
+	}
+	components, err := toPBComponents(req.PreemptorComponents)
+	if err != nil {
+		return VictimSelectionResponse{}, fmt.Errorf("SelectVictims cluster(%s): convert preemptor components: %w", req.Cluster, err)
+	}
+	pbReq := &pb.SelectVictimsRequest{
+		Cluster:             req.Cluster,
+		PreemptorNamespace:  req.PreemptorNamespace,
+		PreemptorComponents: components,
+		Candidates:          make([]*pb.VictimCandidate, len(req.Candidates)),
+	}
+	for i, candidate := range req.Candidates {
+		pbCandidate := &pb.VictimCandidate{
+			BindingName: candidate.Binding.Name,
+			Namespace:   candidate.Binding.Namespace,
+		}
+		if err := pbCandidate.SetPodSelectors(candidate.PodSelectors); err != nil {
+			return VictimSelectionResponse{}, fmt.Errorf("SelectVictims cluster(%s): convert candidate %s: %w", req.Cluster, candidate.Binding, err)
+		}
+		pbReq.Candidates[i] = pbCandidate
+	}
+	res, err := client.SelectVictims(ctx, pbReq)
+	if err != nil {
+		return VictimSelectionResponse{}, fmt.Errorf("SelectVictims cluster(%s): %w", req.Cluster, err)
+	}
+	result, err := fromPBVictimSelectionResponse(res, req.Candidates)
+	if err != nil {
+		return VictimSelectionResponse{}, fmt.Errorf("SelectVictims cluster(%s): invalid response: %w", req.Cluster, err)
+	}
+	return result, nil
+}
+
+func fromPBVictimSelectionResponse(res *pb.SelectVictimsResponse, candidates []VictimCandidate) (VictimSelectionResponse, error) {
+	if res == nil {
+		return VictimSelectionResponse{}, errors.New("nil response")
+	}
+	if !res.Feasible && len(res.SelectedVictims) > 0 {
+		return VictimSelectionResponse{}, errors.New("infeasible response contains selected victims")
+	}
+	candidateBindings := sets.New[types.NamespacedName]()
+	for _, candidate := range candidates {
+		candidateBindings.Insert(candidate.Binding)
+	}
+	selectedBindings := sets.New[types.NamespacedName]()
+	result := VictimSelectionResponse{Feasible: res.Feasible}
+	for _, victim := range res.SelectedVictims {
+		if victim == nil {
+			return VictimSelectionResponse{}, errors.New("nil victim")
+		}
+		binding := types.NamespacedName{Namespace: victim.Namespace, Name: victim.BindingName}
+		if !candidateBindings.Has(binding) {
+			return VictimSelectionResponse{}, fmt.Errorf("unknown victim %s", binding)
+		}
+		if selectedBindings.Has(binding) {
+			return VictimSelectionResponse{}, fmt.Errorf("duplicate victim %s", binding)
+		}
+		selectedBindings.Insert(binding)
+		result.SelectedVictims = append(result.SelectedVictims, binding)
+	}
+	return result, nil
 }
 
 // GetUnschedulableReplicas gets the unschedulable replicas which belong to a specified workload by calling karmada-scheduler-estimator.
