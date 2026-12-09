@@ -574,7 +574,7 @@ message SelectVictimsRequest {
 }
 
 message VictimCandidate {
-    string bindingPermanentID = 1;  // ResourceBindingPermanentIDLabel value
+    string bindingName = 1;
     string namespace = 2;
     // podSelectors identify the Pods of the candidate. A Pod belongs to the
     // candidate if it matches any one of the selectors; a Pod matched by several
@@ -585,13 +585,18 @@ message VictimCandidate {
     repeated LabelSelector podSelectors = 3;
 }
 
+message SelectedVictim {
+    string bindingName = 1;
+    string namespace = 2;
+}
+
 message SelectVictimsResponse {
     bool feasible = 1;
-    repeated VictimCandidate selectedVictims = 2;  // candidates that must be evicted
+    repeated SelectedVictim selectedVictims = 2;  // bindings that must be evicted
 }
 ```
 
-The scheduler sends only **pre-filtered, ordered** candidates (typically 10-50 entries). Each candidate is identified by its `ResourceBindingPermanentIDLabel` value and includes the namespace and Pod selectors recorded on its binding. The estimator does not need per-candidate priority because the reprieve order is determined by the scheduler.
+The scheduler sends only **pre-filtered, ordered** candidates (typically 10-50 entries). Each candidate is identified by its binding name and namespace and includes the Pod selectors recorded on its binding. The estimator returns selected victims as binding names and namespaces, without the request's Pod selectors. The estimator does not need per-candidate priority because the reprieve order is determined by the scheduler.
 
 ### Estimator-Side Algorithm
 
