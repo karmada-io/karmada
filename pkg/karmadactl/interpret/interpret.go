@@ -263,6 +263,10 @@ func getUnstructuredObjectFromResult(result *resource.Result) (*unstructured.Uns
 		return nil, fmt.Errorf("get %v objects, expect one at most", len(infos))
 	}
 
+	if len(infos) == 0 {
+		return nil, nil
+	}
+
 	return helper.ToUnstructured(infos[0].Object)
 }
 

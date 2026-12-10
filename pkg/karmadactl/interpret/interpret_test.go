@@ -17,7 +17,12 @@ limitations under the License.
 package interpret
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+
+	"k8s.io/cli-runtime/pkg/resource"
+	cmdtesting "k8s.io/kubectl/pkg/cmd/testing"
 )
 
 func TestOptions_Validate(t *testing.T) {
@@ -40,5 +45,29 @@ func TestOptions_Validate(t *testing.T) {
 				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestGetUnstructuredObjectFromResultEmptyFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tf := cmdtesting.NewTestFactory()
+	defer tf.Cleanup()
+
+	result := tf.NewBuilder().
+		Unstructured().
+		FilenameParam(false, &resource.FilenameOptions{Filenames: []string{file}}).
+		Local().
+		Do()
+
+	obj, err := getUnstructuredObjectFromResult(result)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if obj != nil {
+		t.Errorf("expected nil object, got %v", obj)
 	}
 }
