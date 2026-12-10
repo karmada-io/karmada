@@ -151,6 +151,10 @@ template is in git, so Karmada does not need to roll back.
 - **Enable `Staged` as its own step.** If a policy change to `Staged`
   and a template change land together, the detector handles them
   independently, and the template change may go out all at once first.
+  Likewise, changes already written to released Works when `Staged` is
+  enabled count as dispatched and finish applying without a gate (see
+  Entering Staged mode); enable `Staged` after the previous update has
+  propagated.
 - **The gate is checked once per change.** A cluster that becomes
   Unhealthy after passing is a monitoring or failover concern.
 - **Suspension is a union.** User suspension (`spec.suspension`) and
@@ -168,7 +172,9 @@ template is in git, so Karmada does not need to roll back.
 | --- | --- |
 | Gate reads status left over from the previous version | Gate evaluates only fresh status (Status freshness). |
 | Rollout steps churn the scheduler and other controllers | Rollout writes only `status.rollout`, which doesn't bump generation. |
-| Controller restart or lost status mid-rollout | Desired hashes are recomputed; state is in status; losing it re-verifies every cluster, never releases one. |
+| Controller restart mid-rollout | Desired hashes are recomputed; state is persisted in status. |
+| `status.rollout` lost mid-rollout | If the binding's Works carry the hash annotation, adoption is skipped and every cluster is re-verified, so an unverified cluster is never released (see Entering Staged mode). |
+| Downgrading `karmada-controller-manager` mid-rollout | The older version releases held clusters, like Leaving Staged mode; documented: let rollouts finish first. |
 | Unreachable cluster stalls the rollout | Its status is not fresh; `Timeout` bounds the wait; `Pause` protects later clusters. |
 | `Healthy` is a weak signal | `RequiredConditions`. Karmada observes conditions; it does not run tests. |
 | A Karmada upgrade changes how manifests render, changing every hash | Karmada metadata is excluded from the hash; a residual change causes a staged (not all-at-once) rollout. |
@@ -597,8 +603,21 @@ a Work. It:
 2. zeroes the fields Karmada sets per cluster from the scheduling
    result: the replica field via `ReviseReplica(copy, 0)`, and
    `spec.completions` for Jobs (set by `applyJobCompletions`);
-3. drops Karmada-managed metadata (`util.ManagedResourceLabels`,
-   `util.ManagedResourceAnnotations`, the hash annotation itself);
+3. drops every label and annotation whose key is in a `karmada.io`
+   domain. These are Karmada bookkeeping and never affect what the
+   workload runs. This covers `util.ManagedResourceLabels` and
+   `util.ManagedResourceAnnotations`, the hash annotation itself, and
+   keys outside those lists that still reach the manifest: the
+   policy-claim metadata (`propagationpolicy.karmada.io/*`,
+   `clusterpropagationpolicy.karmada.io/*`) and template keys that
+   instruct Karmada's control plane rather than the workload
+   (`work.karmada.io/conflict-resolution`,
+   `resourcetemplate.karmada.io/retain-replicas`,
+   `resourcetemplate.karmada.io/deletion-protected`). Otherwise moving
+   a resource to another policy, or toggling one of those settings,
+   would change every hash. Matching by domain also covers keys added
+   in future Karmada versions. The `karmada.io` domain is reserved for
+   Karmada; user-defined keys in it are also ignored by the hash;
 4. returns a version-prefixed SHA-256 of the JSON, e.g. `v1:9c2e…`.
    Changing the algorithm requires a new prefix.
 
@@ -737,6 +756,24 @@ user-suspended Work are not adopted and are gated normally. Adoption
 reads the Work because member objects carry no hash annotation yet;
 whatever is in a released Work was dispatched already.
 
+Adoption runs only on a genuine first entry. If `status.rollout` is
+absent but any of the binding's Works carries
+`work.karmada.io/manifest-hash` (written only for `Staged` bindings),
+the status was lost rather than never created: e.g. a backup/restore
+that drops status, a write through `work/v1alpha1`, or a manual status
+edit. Adopting then could mark a released but unverified
+`CurrentCluster` as verified and release the next cluster unchecked,
+so `Compute` skips adoption instead: every target is treated as not up
+to date and re-verified in order. A partial failure (e.g. some Works
+still carrying the annotation just after leaving `Staged`) errs toward
+re-verifying.
+
+This guard needs intact Works. Downgrading `karmada-controller-manager`
+below the version that adds staged propagation releases held clusters
+regardless: the older binding controller rewrites every Work from
+`spec.suspension` alone, without the hash annotation, which behaves
+like Leaving Staged mode. Let rollouts finish before downgrading.
+
 **Leaving Staged mode.** When the strategy is unset or `AllAtOnce`, or
 the feature gate is disabled, `Compute` isn't called, nothing is
 suspended, and `status.rollout` is cleared so a later re-entry adopts
@@ -836,9 +873,11 @@ recovers). Outside a rollout it is released immediately.
   `failover.application` is rejected on create and update.
 - `ManifestHash`: deterministic; changes on template, OverridePolicy,
   and ConfigMap data edits; unchanged by replicas, divided Job
-  `completions`, Karmada metadata, and template `status` /
-  `resourceVersion`; equal for a rendered manifest and its stored Work
-  copy.
+  `completions`, any `karmada.io`-domain label or annotation
+  (including a policy switch and toggling `conflict-resolution`,
+  `retain-replicas`, or `deletion-protected`), and
+  template `status` / `resourceVersion`; equal for a rendered manifest
+  and its stored Work copy.
 - Transitions and order: sort order from `Succeeded`; mid-rollout
   change keeps `CurrentCluster` and wraps; fix after `Failed` starts at
   the failed cluster; an OverridePolicy on one cluster re-gates only
@@ -854,7 +893,13 @@ recovers). Outside a rollout it is released immediately.
   cluster or adding a replacement doesn't resume it; a new hash does.
   `Continue` sets `VerifiedHash`.
 - Adoption: a deployed workload enters `Succeeded`; targets with no
-  Work or a suspended Work are gated.
+  Work or a suspended Work are gated. With `status.rollout` removed
+  mid-rollout while Works carry the hash annotation, adoption is
+  skipped and the unverified `CurrentCluster` is not treated as
+  verified (the next cluster stays suspended); a first entry (no
+  annotations) still adopts. Moving a deployed resource from a
+  non-`Staged` policy to a `Staged` one adopts and goes straight to
+  `Succeeded` (the policy-claim labels don't change the hash).
 - Failover: taint eviction of `CurrentCluster` moves on;
   `ApplicationFailure` eviction counts as a gate failure.
 - Reconcile: rollout writes only status (generation unchanged across a
