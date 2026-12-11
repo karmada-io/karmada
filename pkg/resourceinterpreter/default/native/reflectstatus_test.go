@@ -18,6 +18,7 @@ package native
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,6 +39,9 @@ import (
 )
 
 func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
+	fixedEvictionTime := metav1.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	fixedConditionTime := metav1.Date(2026, 1, 2, 3, 5, 6, 0, time.UTC)
+
 	tests := []struct {
 		name    string
 		object  *unstructured.Unstructured
@@ -62,7 +66,7 @@ func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
 						DisruptionsAllowed: 1,
 						ExpectedPods:       3,
 						DisruptedPods: map[string]metav1.Time{
-							"pod1": metav1.Now(),
+							"pod1": fixedEvictionTime,
 						},
 					},
 				}
@@ -76,7 +80,125 @@ func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
 					DisruptionsAllowed: 1,
 					ExpectedPods:       3,
 					DisruptedPods: map[string]metav1.Time{
-						"pod1": metav1.Now(),
+						"pod1": fixedEvictionTime,
+					},
+				}
+				raw, _ := helper.BuildStatusRawExtension(status)
+				return raw
+			}(),
+			wantErr: false,
+		},
+		{
+			name: "PDB with conditions keeps member conditions and omits top-level observedGeneration",
+			object: func() *unstructured.Unstructured {
+				pdb := &policyv1.PodDisruptionBudget{
+					TypeMeta: metav1.TypeMeta{
+						Kind:       "PodDisruptionBudget",
+						APIVersion: policyv1.SchemeGroupVersion.String(),
+					},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-pdb",
+						Namespace: "test-ns",
+					},
+					Status: policyv1.PodDisruptionBudgetStatus{
+						ObservedGeneration: 5,
+						CurrentHealthy:     2,
+						DesiredHealthy:     1,
+						DisruptionsAllowed: 1,
+						ExpectedPods:       2,
+						DisruptedPods: map[string]metav1.Time{
+							"pod1": fixedEvictionTime,
+						},
+						Conditions: []metav1.Condition{
+							{
+								Type:               policyv1.DisruptionAllowedCondition,
+								Status:             metav1.ConditionTrue,
+								ObservedGeneration: 3,
+								LastTransitionTime: fixedConditionTime,
+								Reason:             policyv1.SufficientPodsReason,
+								Message:            "enough pods",
+							},
+							{
+								Type:               "CustomCondition",
+								Status:             metav1.ConditionTrue,
+								ObservedGeneration: 4,
+								LastTransitionTime: fixedConditionTime,
+								Reason:             "CustomReason",
+								Message:            "custom status",
+							},
+						},
+					},
+				}
+				obj, _ := helper.ToUnstructured(pdb)
+				return obj
+			}(),
+			want: func() *runtime.RawExtension {
+				status := &policyv1.PodDisruptionBudgetStatus{
+					CurrentHealthy:     2,
+					DesiredHealthy:     1,
+					DisruptionsAllowed: 1,
+					ExpectedPods:       2,
+					DisruptedPods: map[string]metav1.Time{
+						"pod1": fixedEvictionTime,
+					},
+					Conditions: []metav1.Condition{
+						{
+							Type:               policyv1.DisruptionAllowedCondition,
+							Status:             metav1.ConditionTrue,
+							ObservedGeneration: 3,
+							LastTransitionTime: fixedConditionTime,
+							Reason:             policyv1.SufficientPodsReason,
+							Message:            "enough pods",
+						},
+						{
+							Type:               "CustomCondition",
+							Status:             metav1.ConditionTrue,
+							ObservedGeneration: 4,
+							LastTransitionTime: fixedConditionTime,
+							Reason:             "CustomReason",
+							Message:            "custom status",
+						},
+					},
+				}
+				raw, _ := helper.BuildStatusRawExtension(status)
+				return raw
+			}(),
+			wantErr: false,
+		},
+		{
+			name: "PDB without conditions",
+			object: func() *unstructured.Unstructured {
+				pdb := &policyv1.PodDisruptionBudget{
+					TypeMeta: metav1.TypeMeta{
+						Kind:       "PodDisruptionBudget",
+						APIVersion: policyv1.SchemeGroupVersion.String(),
+					},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-pdb",
+						Namespace: "test-ns",
+					},
+					Status: policyv1.PodDisruptionBudgetStatus{
+						ObservedGeneration: 2,
+						CurrentHealthy:     2,
+						DesiredHealthy:     1,
+						DisruptionsAllowed: 1,
+						ExpectedPods:       2,
+						DisruptedPods: map[string]metav1.Time{
+							"pod1": fixedEvictionTime,
+						},
+					},
+				}
+				obj, _ := helper.ToUnstructured(pdb)
+				return obj
+			}(),
+			want: func() *runtime.RawExtension {
+				status := &policyv1.PodDisruptionBudgetStatus{
+					CurrentHealthy:     2,
+					DesiredHealthy:     1,
+					DisruptionsAllowed: 1,
+					ExpectedPods:       2,
+					DisruptedPods: map[string]metav1.Time{
+						"pod1": fixedEvictionTime,
 					},
 				}
 				raw, _ := helper.BuildStatusRawExtension(status)

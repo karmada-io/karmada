@@ -345,6 +345,7 @@ func reflectPodDisruptionBudgetStatus(object *unstructured.Unstructured) (*runti
 		DesiredHealthy:     pdbStatus.DesiredHealthy,
 		CurrentHealthy:     pdbStatus.CurrentHealthy,
 		DisruptedPods:      pdbStatus.DisruptedPods,
+		Conditions:         pdbStatus.Conditions,
 	}
 	return helper.BuildStatusRawExtension(grabStatus)
 }
