@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
 	"github.com/karmada-io/karmada/pkg/util/helper"
@@ -63,12 +64,73 @@ func TestDefaultInterpreter_GetPodSelector(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}, got)
 
-	sts, err := helper.ToUnstructured(&appsv1.StatefulSet{
-		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"},
+	rs, err := helper.ToUnstructured(&appsv1.ReplicaSet{
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "ReplicaSet"},
 	})
 	assert.NoError(t, err)
 
-	assert.False(t, interpreter.HookEnabled(sts.GroupVersionKind(), configv1alpha1.InterpreterOperationInterpretPodSelector))
-	_, err = interpreter.GetPodSelector(sts)
+	assert.False(t, interpreter.HookEnabled(rs.GroupVersionKind(), configv1alpha1.InterpreterOperationInterpretPodSelector))
+	_, err = interpreter.GetPodSelector(rs)
 	assert.Error(t, err)
+}
+
+func TestDefaultInterpreter_GetStatefulSetPodSelector(t *testing.T) {
+	tests := []struct {
+		name         string
+		spec         map[string]any
+		wantSelector *metav1.LabelSelector
+		wantErr      bool
+	}{
+		{
+			name: "labels and expressions",
+			spec: map[string]any{
+				"selector": map[string]any{
+					"matchLabels": map[string]any{"app": "database"},
+					"matchExpressions": []any{
+						map[string]any{"key": "tier", "operator": "In", "values": []any{"backend"}},
+					},
+				},
+			},
+			wantSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "database"},
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "tier", Operator: metav1.LabelSelectorOpIn, Values: []string{"backend"}},
+				},
+			},
+		},
+		{
+			name: "missing selector",
+			spec: map[string]any{},
+		},
+		{
+			name:         "empty selector",
+			spec:         map[string]any{"selector": map[string]any{}},
+			wantSelector: &metav1.LabelSelector{},
+		},
+		{
+			name:    "malformed selector",
+			spec:    map[string]any{"selector": "invalid"},
+			wantErr: true,
+		},
+	}
+
+	interpreter := NewDefaultInterpreter()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			object := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "StatefulSet",
+				"spec":       tt.spec,
+			}}
+
+			assert.True(t, interpreter.HookEnabled(object.GroupVersionKind(), configv1alpha1.InterpreterOperationInterpretPodSelector))
+			got, err := interpreter.GetPodSelector(object)
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantSelector, got)
+		})
+	}
 }
