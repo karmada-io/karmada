@@ -189,8 +189,9 @@ metadata:
   name: {{ $name }}-hook-job
   namespace: {{ $namespace }}
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": "1"
+    "helm.sh/hook": pre-install,pre-upgrade,post-install,post-delete
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
   {{- if "karmada.preInstallJob.labels" }}
   labels:
     {{- include "karmada.preInstallJob.labels" . | nindent 4 }}
@@ -201,8 +202,9 @@ kind: ClusterRole
 metadata:
   name: {{ $name }}-hook-job
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": "1"
+    "helm.sh/hook": pre-install,pre-upgrade,post-install,post-delete
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
   {{- if "karmada.preInstallJob.labels" }}
   labels:
     {{- include "karmada.preInstallJob.labels" . | nindent 4 }}
@@ -219,8 +221,9 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ $name }}-hook-job
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": "1"
+    "helm.sh/hook": pre-install,pre-upgrade,post-install,post-delete
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
   {{- if "karmada.preInstallJob.labels" }}
   labels:
     {{- include "karmada.preInstallJob.labels" . | nindent 4 }}
