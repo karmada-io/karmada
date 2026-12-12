@@ -439,7 +439,7 @@ func (c *MCSController) buildResourceBinding(svc *corev1.Service, mcs *networkin
 	propagateClusters := providerClusters.Clone().Insert(consumerClusters.Clone().UnsortedList()...)
 	placement := &policyv1alpha1.Placement{
 		ClusterAffinity: &policyv1alpha1.ClusterAffinity{
-			ClusterNames: propagateClusters.UnsortedList(),
+			ClusterNames: sets.List(propagateClusters),
 		},
 	}
 
