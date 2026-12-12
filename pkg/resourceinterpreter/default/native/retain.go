@@ -100,6 +100,25 @@ func retainPersistentVolumeClaimFields(desired, observed *unstructured.Unstructu
 			return nil, fmt.Errorf("error setting volumeName for pvc: %w", err)
 		}
 	}
+
+	// storageClassName is filled in with the member cluster's default StorageClass when the PVC does not set it,
+	// and it can't be changed afterwards, so the observed value should be retained if the desired PVC leaves it unset (absent or null).
+	// An explicit value in the desired PVC, including the empty string, is kept as is.
+	desiredClass, _, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", "storageClassName")
+	if err != nil {
+		return nil, fmt.Errorf("error retrieving storageClassName from desired pvc: %w", err)
+	}
+	if desiredClass == nil {
+		storageClassName, ok, err := unstructured.NestedString(observed.Object, "spec", "storageClassName")
+		if err != nil {
+			return nil, fmt.Errorf("error retrieving storageClassName from observed pvc: %w", err)
+		}
+		if ok && len(storageClassName) > 0 {
+			if err = unstructured.SetNestedField(desired.Object, storageClassName, "spec", "storageClassName"); err != nil {
+				return nil, fmt.Errorf("error setting storageClassName for pvc: %w", err)
+			}
+		}
+	}
 	return desired, nil
 }
 
