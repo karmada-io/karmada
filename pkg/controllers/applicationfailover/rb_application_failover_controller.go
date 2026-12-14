@@ -93,6 +93,11 @@ func (c *RBApplicationFailoverController) detectFailure(clusters []string, toler
 	for _, cluster := range clusters {
 		if !c.workloadUnhealthyMap.hasWorkloadBeenUnhealthy(key, cluster) {
 			c.workloadUnhealthyMap.setTimeStamp(key, cluster)
+			// Zero toleration means failover should be triggered immediately rather than waiting for another reconcile.
+			if *tolerationSeconds <= 0 {
+				needEvictClusters = append(needEvictClusters, cluster)
+				continue
+			}
 			if duration > *tolerationSeconds {
 				duration = *tolerationSeconds
 			}
@@ -103,7 +108,7 @@ func (c *RBApplicationFailoverController) detectFailure(clusters []string, toler
 		// the cluster will be added to the list that needs to be evicted.
 		unHealthyTimeStamp := c.workloadUnhealthyMap.getTimeStamp(key, cluster)
 		timeNow := metav1.Now()
-		if timeNow.After(unHealthyTimeStamp.Add(time.Duration(*tolerationSeconds) * time.Second)) {
+		if *tolerationSeconds <= 0 || timeNow.After(unHealthyTimeStamp.Add(time.Duration(*tolerationSeconds)*time.Second)) {
 			needEvictClusters = append(needEvictClusters, cluster)
 		} else {
 			if duration > *tolerationSeconds-int32(timeNow.Sub(unHealthyTimeStamp.Time).Seconds()) {
