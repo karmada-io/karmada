@@ -250,7 +250,9 @@ func (ctl *Controller) mergeResourcesByClusters(resourcesByClusters map[string]m
 			continue
 		}
 		if ns, exist := resourcesByClusters[cluster.Name][resource]; !exist {
-			resourcesByClusters[cluster.Name][resource] = multiNS
+			// multiNS is shared by all clusters matched by the same ResourceRegistry. Store a copy,
+			// so that merging another registry into this cluster later does not leak into the others.
+			resourcesByClusters[cluster.Name][resource] = store.NewMultiNamespace().Merge(multiNS)
 		} else {
 			resourcesByClusters[cluster.Name][resource] = ns.Merge(multiNS)
 		}
