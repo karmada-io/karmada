@@ -17,6 +17,7 @@ limitations under the License.
 package etcd
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -25,6 +26,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	coretesting "k8s.io/client-go/testing"
@@ -174,6 +176,81 @@ func verifyStatefulSetCreation(client *fakeclientset.Clientset) (*appsv1.Statefu
 	}
 
 	return statefulset, nil
+}
+
+func TestInstallKarmadaEtcdReconcilesExistingPVCMetadata(t *testing.T) {
+	var replicas int32 = 1
+	name := "karmada-demo"
+	namespace := "test"
+	image, imageTag := "registry.k8s.io/etcd", "latest"
+	etcdName := util.KarmadaEtcdName(name)
+	oldStatefulSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: etcdName, Namespace: namespace},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				"app.kubernetes.io/name":     "etcd",
+				"app.kubernetes.io/instance": name,
+			}},
+			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
+				{ObjectMeta: metav1.ObjectMeta{Name: constants.EtcdDataVolumeName}},
+			},
+		},
+	}
+	pvcName := fmt.Sprintf("%s-%s-0", constants.EtcdDataVolumeName, etcdName)
+	existingPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcName,
+			Namespace: namespace,
+			Labels:    map[string]string{"existing": "true"},
+		},
+	}
+	fakeClient := fakeclientset.NewClientset(oldStatefulSet, existingPVC)
+
+	cfg := &operatorv1alpha1.LocalEtcd{
+		CommonSettings: operatorv1alpha1.CommonSettings{
+			Image:           operatorv1alpha1.Image{ImageRepository: image, ImageTag: imageTag},
+			Replicas:        &replicas,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+		},
+		VolumeData: &operatorv1alpha1.VolumeData{
+			VolumeClaim: &corev1.PersistentVolumeClaimTemplate{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      map[string]string{"team": "platform"},
+					Annotations: map[string]string{"owner": "karmada"},
+				},
+			},
+		},
+	}
+
+	if err := installKarmadaEtcd(fakeClient, name, namespace, cfg); err != nil {
+		t.Fatalf("installKarmadaEtcd() error = %v", err)
+	}
+
+	sts, err := fakeClient.AppsV1().StatefulSets(namespace).Get(context.TODO(), etcdName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get StatefulSet: %v", err)
+	}
+	if len(sts.Spec.VolumeClaimTemplates) != 1 {
+		t.Fatalf("expected one volume claim template, got %d", len(sts.Spec.VolumeClaimTemplates))
+	}
+	if len(sts.Spec.VolumeClaimTemplates[0].Labels) != 0 || len(sts.Spec.VolumeClaimTemplates[0].Annotations) != 0 {
+		t.Errorf("expected the existing immutable volume claim template to be preserved")
+	}
+
+	pvc, err := fakeClient.CoreV1().PersistentVolumeClaims(namespace).Get(context.TODO(), pvcName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get PVC: %v", err)
+	}
+	if pvc.Labels["team"] != "platform" {
+		t.Errorf("expected PVC to have configured label, got %v", pvc.Labels)
+	}
+	if pvc.Labels["existing"] != "true" {
+		t.Errorf("expected existing PVC labels to be preserved, got %v", pvc.Labels)
+	}
+	if pvc.Annotations["owner"] != "karmada" {
+		t.Errorf("expected PVC to have configured annotation, got %v", pvc.Annotations)
+	}
 }
 
 func TestCreateEtcdService(t *testing.T) {
