@@ -18,6 +18,7 @@ package prune
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -332,4 +333,71 @@ func getShouldNotRemoveFields(t *test) ([]field, error) {
 		}
 	}
 	return shouldNotRemoveFields, nil
+}
+
+func TestRemoveServiceAccountIrrelevantField(t *testing.T) {
+	tests := []struct {
+		name    string
+		secrets []any
+		want    []any
+	}{
+		{
+			name: "remove consecutive auto-generated token secrets",
+			secrets: []any{
+				map[string]any{"name": "foo-token-aaaaa"},
+				map[string]any{"name": "foo-token-bbbbb"},
+				map[string]any{"name": "foo-dockercfg-zdr2j"},
+			},
+			want: []any{
+				map[string]any{"name": "foo-dockercfg-zdr2j"},
+			},
+		},
+		{
+			name: "keep an entry without a name",
+			secrets: []any{
+				map[string]any{"name": "secret-a"},
+				map[string]any{},
+				map[string]any{"name": "foo-token-aaaaa"},
+			},
+			want: []any{
+				map[string]any{"name": "secret-a"},
+				map[string]any{},
+			},
+		},
+		{
+			name: "keep an entry with a null name",
+			secrets: []any{
+				map[string]any{"name": nil},
+				map[string]any{"name": "secret-b"},
+			},
+			want: []any{
+				map[string]any{"name": nil},
+				map[string]any{"name": "secret-b"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workload := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "v1",
+					"kind":       util.ServiceAccountKind,
+					"metadata": map[string]any{
+						"name": "foo",
+					},
+					"secrets": tt.secrets,
+				},
+			}
+			if err := removeServiceAccountIrrelevantField(workload); err != nil {
+				t.Fatalf("removeServiceAccountIrrelevantField() unexpected error: %v", err)
+			}
+			got, _, err := unstructured.NestedSlice(workload.Object, "secrets")
+			if err != nil {
+				t.Fatalf("NestedSlice() unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("secrets = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }

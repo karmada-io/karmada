@@ -173,12 +173,17 @@ func removeServiceAccountIrrelevantField(workload *unstructured.Unstructured) er
 	// If 'secrets' exists in ServiceAccount, remove the automatic generation secrets (e.g. default-token-xxx)
 	if exist && len(secrets) > 0 {
 		tokenPrefix := fmt.Sprintf("%s-token-", workload.GetName())
-		for idx := 0; idx < len(secrets); idx++ {
-			if strings.HasPrefix(secrets[idx].(map[string]any)["name"].(string), tokenPrefix) {
-				secrets = append(secrets[:idx], secrets[idx+1:]...)
+		kept := make([]any, 0, len(secrets))
+		for _, secret := range secrets {
+			// An entry may have no name, or a null one; it is kept as is, like Kubernetes does.
+			if secretMap, ok := secret.(map[string]any); ok {
+				if name, ok := secretMap["name"].(string); ok && strings.HasPrefix(name, tokenPrefix) {
+					continue
+				}
 			}
+			kept = append(kept, secret)
 		}
-		_ = unstructured.SetNestedSlice(workload.Object, secrets, "secrets")
+		_ = unstructured.SetNestedSlice(workload.Object, kept, "secrets")
 	}
 	return nil
 }
