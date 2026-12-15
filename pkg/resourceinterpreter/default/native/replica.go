@@ -125,5 +125,7 @@ func podReplica(object *unstructured.Unstructured) (int32, *workv1alpha2.Replica
 	}
 
 	// For Pod, its replica is always 1.
-	return 1, helper.GenerateReplicaRequirements(&corev1.PodTemplateSpec{Spec: pod.Spec}), nil
+	requirements := helper.GenerateReplicaRequirements(&corev1.PodTemplateSpec{Spec: pod.Spec})
+	requirements = applyAnticipatedResourceRequests(pod, requirements)
+	return 1, requirements, nil
 }
