@@ -351,6 +351,10 @@ func TestPatchForStatefulSet(t *testing.T) {
 						Type: ptr.To(corev1.HostPathDirectory),
 					},
 					VolumeClaim: &corev1.PersistentVolumeClaimTemplate{
+						ObjectMeta: metav1.ObjectMeta{
+							Labels:      map[string]string{"label": "value"},
+							Annotations: map[string]string{"annotation": "value"},
+						},
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{
 								corev1.ReadWriteOnce,
@@ -426,7 +430,9 @@ func TestPatchForStatefulSet(t *testing.T) {
 					VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 						{
 							ObjectMeta: metav1.ObjectMeta{
-								Name: constants.EtcdDataVolumeName,
+								Name:        constants.EtcdDataVolumeName,
+								Labels:      map[string]string{"label": "value"},
+								Annotations: map[string]string{"annotation": "value"},
 							},
 							Spec: corev1.PersistentVolumeClaimSpec{
 								AccessModes: []corev1.PersistentVolumeAccessMode{
