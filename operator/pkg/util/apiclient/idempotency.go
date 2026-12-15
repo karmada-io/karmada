@@ -274,7 +274,8 @@ func CreateOrUpdateStatefulSet(client clientset.Interface, statefulSet *appsv1.S
 		statefulSet.ResourceVersion = older.ResourceVersion
 		// volumeClaimTemplates is immutable, so preserve the existing templates
 		// instead of trying to change them through Update.
-		if len(older.Spec.VolumeClaimTemplates) > 0 {
+		if len(older.Spec.VolumeClaimTemplates) > 0 &&
+			len(older.Spec.VolumeClaimTemplates) == len(statefulSet.Spec.VolumeClaimTemplates) {
 			statefulSet.Spec.VolumeClaimTemplates = older.Spec.VolumeClaimTemplates
 		}
 		latest, err = client.AppsV1().StatefulSets(statefulSet.GetNamespace()).Update(context.TODO(), statefulSet, metav1.UpdateOptions{})
