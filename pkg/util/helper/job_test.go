@@ -100,6 +100,15 @@ func TestParsingJobStatus(t *testing.T) {
 		"conditions":     []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}},
 	}
 	rawJobFailed, _ := BuildStatusRawExtension(statusMapWithJobfailed)
+	statusMapWithoutSuccessCriteriaMet := map[string]any{
+		"active":         0,
+		"succeeded":      1,
+		"startTime":      testV1time,
+		"completionTime": testV1time,
+		"failed":         0,
+		"conditions":     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+	}
+	rawWithoutSuccessCriteriaMet, _ := BuildStatusRawExtension(statusMapWithoutSuccessCriteriaMet)
 	tests := []struct {
 		name                  string
 		job                   *batchv1.Job
@@ -117,6 +126,40 @@ func TestParsingJobStatus(t *testing.T) {
 			aggregatedStatusItems: []workv1alpha2.AggregatedStatusItem{
 				{ClusterName: "memberA", Status: raw},
 				{ClusterName: "memberB", Status: raw},
+			},
+			expectedJobStatus: &batchv1.JobStatus{
+				Succeeded: 2,
+				Conditions: []batchv1.JobCondition{
+					{
+						Type:               batchv1.JobComplete,
+						Status:             corev1.ConditionTrue,
+						LastProbeTime:      testV1time,
+						LastTransitionTime: testV1time,
+						Reason:             "Completed",
+						Message:            "Job completed",
+					},
+					{
+						Type:               batchv1.JobSuccessCriteriaMet,
+						Status:             corev1.ConditionTrue,
+						LastProbeTime:      testV1time,
+						LastTransitionTime: testV1time,
+						Reason:             "CompletionsReached",
+						Message:            "All member clusters have met success criteria",
+					},
+				},
+			},
+		},
+		{
+			name: "completed member clusters without SuccessCriteriaMet",
+			job: &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "foo",
+					Namespace: "bar",
+				},
+			},
+			aggregatedStatusItems: []workv1alpha2.AggregatedStatusItem{
+				{ClusterName: "memberA", Status: rawWithoutSuccessCriteriaMet},
+				{ClusterName: "memberB", Status: rawWithoutSuccessCriteriaMet},
 			},
 			expectedJobStatus: &batchv1.JobStatus{
 				Succeeded: 2,
