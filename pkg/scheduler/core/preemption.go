@@ -17,9 +17,14 @@ limitations under the License.
 package core
 
 import (
+	"cmp"
+	"fmt"
 	"math"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -27,6 +32,7 @@ import (
 	schedulercache "github.com/karmada-io/karmada/pkg/scheduler/cache"
 	"github.com/karmada-io/karmada/pkg/util"
 	"github.com/karmada-io/karmada/pkg/util/helper"
+	"github.com/karmada-io/karmada/pkg/util/indexregistry"
 	"github.com/karmada-io/karmada/pkg/util/names"
 )
 
@@ -135,4 +141,78 @@ func claimedReplicas(claimed, perReplica *util.Resource) int32 {
 		return math.MaxInt32
 	}
 	return int32(maxDeducted) // #nosec G115: integer overflow conversion int64 -> int32
+}
+
+// filterPreemptionCandidates returns the bindings on the target cluster that the
+// preemptor may evict, in reprieve order: the first one is the first to be kept.
+// The returned bindings are shared with the informer cache and must not be modified.
+func filterPreemptionCandidates(bindingIndexer cache.Indexer, targetCluster string, preemptor *workv1alpha2.ResourceBindingSpec) ([]*workv1alpha2.ResourceBinding, error) {
+	objs, err := bindingIndexer.ByIndex(indexregistry.ResourceBindingIndexByFieldCluster, targetCluster)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ResourceBindings on cluster %s: %w", targetCluster, err)
+	}
+
+	var candidates []*workv1alpha2.ResourceBinding
+	for _, obj := range objs {
+		binding, ok := obj.(*workv1alpha2.ResourceBinding)
+		if !ok {
+			continue
+		}
+		if isPreemptionCandidate(binding, targetCluster, preemptor) {
+			candidates = append(candidates, binding)
+		}
+	}
+	slices.SortFunc(candidates, compareReprieveOrder)
+	return candidates, nil
+}
+
+// isPreemptionCandidate reports whether the preemptor may evict the binding from
+// the target cluster. The binding must already be assigned to that cluster.
+func isPreemptionCandidate(binding *workv1alpha2.ResourceBinding, targetCluster string, preemptor *workv1alpha2.ResourceBindingSpec) bool {
+	// Victims are limited to the namespace of the preemptor.
+	if binding.Namespace != preemptor.Resource.Namespace {
+		return false
+	}
+	if binding.Spec.SchedulePriorityValue() >= preemptor.SchedulePriorityValue() {
+		return false
+	}
+	// An empty selector matches every Pod in the namespace, so it can not
+	// identify the Pods of the binding either.
+	selector := binding.Spec.PodSelector
+	if selector == nil || len(selector.MatchLabels)+len(selector.MatchExpressions) == 0 {
+		return false
+	}
+	// The binding is being deleted, so its resources are already being released.
+	if !binding.DeletionTimestamp.IsZero() {
+		return false
+	}
+	// Evicting the binding would leave its Pods running and free no capacity.
+	if ptr.Deref(binding.Spec.PreserveResourcesOnDeletion, false) {
+		return false
+	}
+	// A suspended binding may not run elsewhere after eviction until it is resumed.
+	if binding.Spec.SchedulingSuspended() || dispatchingSuspended(binding.Spec.Suspension, targetCluster) {
+		return false
+	}
+	return !binding.Spec.ClusterInGracefulEvictionTasks(targetCluster)
+}
+
+// dispatchingSuspended reports whether dispatching to the target cluster is
+// suspended, either for all clusters or for that cluster only.
+func dispatchingSuspended(suspension *workv1alpha2.Suspension, targetCluster string) bool {
+	if suspension == nil {
+		return false
+	}
+	return ptr.Deref(suspension.Dispatching, false) ||
+		(suspension.DispatchingOnClusters != nil && slices.Contains(suspension.DispatchingOnClusters.ClusterNames, targetCluster))
+}
+
+// compareReprieveOrder sorts higher priority first, then older first, with
+// the name as the final tie-breaker to keep the order deterministic.
+func compareReprieveOrder(a, b *workv1alpha2.ResourceBinding) int {
+	return cmp.Or(
+		cmp.Compare(b.Spec.SchedulePriorityValue(), a.Spec.SchedulePriorityValue()),
+		a.CreationTimestamp.Time.Compare(b.CreationTimestamp.Time),
+		cmp.Compare(a.Name, b.Name),
+	)
 }
