@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -3638,6 +3639,163 @@ func Test_buildAttachedBinding(t *testing.T) {
 				t.Errorf("buildAttachedBinding() = %v, want %v", gotAttachedBinding, tt.wantAttachedBinding)
 			}
 		})
+	}
+}
+
+func Test_buildAttachedBinding_withGracefulEvictionTasks(t *testing.T) {
+	dependency := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name":      "demo-config",
+				"namespace": "test",
+			},
+		},
+	}
+	tests := []struct {
+		name                  string
+		clusters              []workv1alpha2.TargetCluster
+		gracefulEvictionTasks []workv1alpha2.GracefulEvictionTask
+		wantClusters          []workv1alpha2.TargetCluster
+	}{
+		{
+			name:         "no graceful eviction tasks",
+			clusters:     []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+		},
+		{
+			name:     "evicted cluster with purge mode Never is kept",
+			clusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.Never, Replicas: ptr.To[int32](2)},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}, {Name: "member1", Replicas: 2}},
+		},
+		{
+			name:     "evicted cluster with purge mode Gracefully is kept",
+			clusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.PurgeModeGracefully, Replicas: ptr.To[int32](3)},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}, {Name: "member1", Replicas: 3}},
+		},
+		{
+			name:     "evicted cluster with purge mode Directly is not kept",
+			clusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.PurgeModeDirectly},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 2}},
+		},
+		{
+			name:     "evicted cluster that is still scheduled is not duplicated",
+			clusters: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 1}, {Name: "member2", Replicas: 1}},
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.PurgeModeGracefully},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 1}, {Name: "member2", Replicas: 1}},
+		},
+		{
+			name:     "clusters from several tasks are kept once each, including tasks without a purge mode",
+			clusters: []workv1alpha2.TargetCluster{{Name: "member3", Replicas: 2}},
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.Never},
+				{FromCluster: "member2"},
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.PurgeModeGracefully},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member3", Replicas: 2}, {Name: "member1"}, {Name: "member2"}},
+		},
+		{
+			name: "evicted cluster is kept when no cluster is scheduled",
+			gracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.Never},
+			},
+			wantClusters: []workv1alpha2.TargetCluster{{Name: "member1"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			independentBinding := &workv1alpha2.ResourceBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-binding", Namespace: "test"},
+				Spec: workv1alpha2.ResourceBindingSpec{
+					Clusters:              tt.clusters,
+					GracefulEvictionTasks: tt.gracefulEvictionTasks,
+				},
+			}
+			original := independentBinding.DeepCopy()
+
+			gotAttachedBinding := buildAttachedBinding(independentBinding, dependency)
+
+			if len(gotAttachedBinding.Spec.RequiredBy) != 1 {
+				t.Fatalf("buildAttachedBinding() got %d RequiredBy snapshots, want 1", len(gotAttachedBinding.Spec.RequiredBy))
+			}
+			if got := gotAttachedBinding.Spec.RequiredBy[0].Clusters; !reflect.DeepEqual(got, tt.wantClusters) {
+				t.Errorf("buildAttachedBinding() RequiredBy clusters = %v, want %v", got, tt.wantClusters)
+			}
+			if !reflect.DeepEqual(independentBinding, original) {
+				t.Errorf("buildAttachedBinding() modified the independent binding: got %v, want %v", independentBinding, original)
+			}
+		})
+	}
+}
+
+func Test_createOrUpdateAttachedBinding_followsGracefulEvictionTasks(t *testing.T) {
+	Scheme := runtime.NewScheme()
+	utilruntime.Must(scheme.AddToScheme(Scheme))
+	utilruntime.Must(workv1alpha2.Install(Scheme))
+
+	independentBinding := &workv1alpha2.ResourceBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-binding", Namespace: "test"},
+		Spec: workv1alpha2.ResourceBindingSpec{
+			Clusters: []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 1}},
+			GracefulEvictionTasks: []workv1alpha2.GracefulEvictionTask{
+				{FromCluster: "member1", PurgeMode: policyv1alpha1.Never, Replicas: ptr.To[int32](1)},
+			},
+		},
+	}
+	dependency := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name":      "demo-config",
+				"namespace": "test",
+				"uid":       "1f2b5c43-0e6a-4b8e-9d2e-6c1d7a3f8b90",
+			},
+		},
+	}
+	d := &DependenciesDistributor{
+		Client:        fake.NewClientBuilder().WithScheme(Scheme).WithObjects(independentBinding).Build(),
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+	requiredByClusters := func() []workv1alpha2.TargetCluster {
+		attachedBinding := &workv1alpha2.ResourceBinding{}
+		key := client.ObjectKey{Namespace: "test", Name: names.GenerateBindingName("ConfigMap", "demo-config")}
+		if err := d.Client.Get(context.TODO(), key, attachedBinding); err != nil {
+			t.Fatalf("failed to get attached binding: %v", err)
+		}
+		if len(attachedBinding.Spec.RequiredBy) != 1 {
+			t.Fatalf("attached binding has %d RequiredBy snapshots, want 1", len(attachedBinding.Spec.RequiredBy))
+		}
+		return attachedBinding.Spec.RequiredBy[0].Clusters
+	}
+
+	if err := d.createOrUpdateAttachedBinding(context.TODO(), buildAttachedBinding(independentBinding, dependency)); err != nil {
+		t.Fatalf("createOrUpdateAttachedBinding() error = %v", err)
+	}
+	want := []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 1}, {Name: "member1", Replicas: 1}}
+	if got := requiredByClusters(); !reflect.DeepEqual(got, want) {
+		t.Errorf("with the eviction task, RequiredBy clusters = %v, want %v", got, want)
+	}
+
+	independentBinding.Spec.GracefulEvictionTasks = nil
+	if err := d.createOrUpdateAttachedBinding(context.TODO(), buildAttachedBinding(independentBinding, dependency)); err != nil {
+		t.Fatalf("createOrUpdateAttachedBinding() error = %v", err)
+	}
+	want = []workv1alpha2.TargetCluster{{Name: "member2", Replicas: 1}}
+	if got := requiredByClusters(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the eviction task is removed, RequiredBy clusters = %v, want %v", got, want)
 	}
 }
 
