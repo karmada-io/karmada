@@ -203,13 +203,11 @@ func (c *Controller) syncWork(ctx context.Context, clusterName string, work *wor
 }
 
 func (c *Controller) handleWorkDelete(ctx context.Context, work *workv1alpha1.Work, cluster *clusterv1alpha1.Cluster) error {
-	// The member cluster can't be reached while it is unready. Wait for it, unless it is being
-	// unjoined: then skip the member cluster, whether its resources are preserved or deleted,
-	// otherwise the unjoin process will be blocked.
-	if !util.IsClusterReady(&cluster.Status) {
-		if cluster.DeletionTimestamp.IsZero() {
-			return fmt.Errorf("cluster(%s) not ready", cluster.Name)
-		}
+	clusterReady := util.IsClusterReady(&cluster.Status)
+
+	// Skip the member cluster when it is unready and being unjoined, whether its resources are
+	// preserved or deleted, otherwise the unjoin process will be blocked.
+	if !clusterReady && !cluster.DeletionTimestamp.IsZero() {
 		klog.V(4).InfoS("Skip cleaning up member cluster resources as the cluster is unready and being removed", "namespace", work.Namespace, "name", work.Name, "cluster", cluster.Name)
 		return nil
 	}
@@ -221,6 +219,10 @@ func (c *Controller) handleWorkDelete(ctx context.Context, work *workv1alpha1.Wo
 		}
 		klog.V(4).InfoS("Preserving resource on deletion from work on cluster", "namespace", work.Namespace, "name", work.Name, "cluster", cluster.Name)
 		return nil
+	}
+
+	if !clusterReady {
+		return fmt.Errorf("cluster(%s) not ready", cluster.Name)
 	}
 
 	if err := c.tryDeleteWorkload(ctx, cluster.Name, work); err != nil {

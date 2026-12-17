@@ -897,10 +897,14 @@ func TestExecutionController_PreserveOnDeletionDoesNotBlockUnjoinOfUnreadyCluste
 
 	// The informer still holds the last known object, but the cluster is unreachable.
 	dynamicClientSet := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, pod)
-	informerManager := genericmanager.NewMultiClusterInformerManager(context.Background(), fedinformer.StripUnusedFields)
-	informerManager.ForCluster(cluster.Name, dynamicClientSet, 0).Lister(corev1.SchemeGroupVersion.WithResource("pods"))
+	podGVR := corev1.SchemeGroupVersion.WithResource("pods")
+	informerManager := genericmanager.NewMultiClusterInformerManager(t.Context(), fedinformer.StripUnusedFields)
+	informerManager.ForCluster(cluster.Name, dynamicClientSet, 0).Lister(podGVR)
 	informerManager.Start(cluster.Name)
-	informerManager.WaitForCacheSync(cluster.Name)
+	t.Cleanup(func() { informerManager.Stop(cluster.Name) })
+	if synced := informerManager.WaitForCacheSyncWithTimeout(cluster.Name, 10*time.Second); !synced[podGVR] {
+		t.Fatalf("pod cache of cluster %s did not sync", cluster.Name)
+	}
 	dynamicClientSet.PrependReactor("*", "*", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, fmt.Errorf("dial tcp 10.0.0.1:6443: connect: connection refused")
 	})
@@ -923,4 +927,25 @@ func TestExecutionController_PreserveOnDeletionDoesNotBlockUnjoinOfUnreadyCluste
 	got := &workv1alpha1.Work{}
 	err = c.Client.Get(context.Background(), req.NamespacedName, got)
 	assert.True(t, apierrors.IsNotFound(err), "work should be gone once its finalizer is removed, got err=%v finalizers=%v", err, got.Finalizers)
+}
+
+// A cluster can be marked unready while its API server still answers. Outside of
+// unjoin, a Work that preserves its resources should still try to strip Karmada's
+// metadata from them rather than wait for the cluster to become ready.
+func TestExecutionController_PreserveOnDeletionCleansUpWhenClusterUnreadyButNotRemoved(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+		w.Spec.PreserveResourcesOnDeletion = new(true)
+	})
+	c := newController(work, record.NewFakeRecorder(10))
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+
+	assert.NoError(t, c.handleWorkDelete(context.Background(), work, cluster))
+
+	_, err := c.InformerManager.GetSingleClusterManager(clusterName).GetClient().
+		Resource(corev1.SchemeGroupVersion.WithResource("pods")).Namespace(podNamespace).
+		Get(context.Background(), podName, metav1.GetOptions{})
+	assert.NoError(t, err, "preserved pod should still exist")
 }
