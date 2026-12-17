@@ -162,3 +162,43 @@ desiredObj:
     namespace: test-bcj
 operation: AggregateStatus
 output: {}
+---
+# Case 5:
+name: "BroadcastJob complete in one cluster and still active in another"
+description: "AggregateStatus should not mark a job complete while a member is still active"
+desiredObj:
+  apiVersion: apps.kruise.io/v1alpha1
+  kind: BroadcastJob
+  metadata:
+    name: sample
+    namespace: test-bcj
+statusItems:
+  - clusterName: member1
+    status:
+      active: 0
+      desired: 1
+      succeeded: 1
+      failed: 0
+      conditions:
+        - type: Complete
+          status: "True"
+  - clusterName: member2
+    status:
+      active: 1
+      desired: 1
+      succeeded: 0
+      failed: 0
+operation: AggregateStatus
+output:
+  aggregatedStatus:
+    apiVersion: apps.kruise.io/v1alpha1
+    kind: BroadcastJob
+    metadata:
+      name: sample
+      namespace: test-bcj
+    status:
+      active: 1
+      desired: 2
+      failed: 0
+      phase: ""
+      succeeded: 1
