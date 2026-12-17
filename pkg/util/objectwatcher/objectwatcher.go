@@ -213,9 +213,13 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 		return err
 	}
 
+	objectKey := o.genObjectKey(desireObj)
+
 	clusterObj, err := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
+			// Already gone from the member cluster, e.g. removed by a Job's TTL controller.
+			o.deleteVersionRecord(clusterName, objectKey)
 			return nil
 		}
 		klog.Errorf("Failed to get the resource(kind=%s, %s/%s) from the member cluster %s, err is %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
@@ -225,6 +229,7 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 	// Avoid deleting resources that are not managed by Karmada.
 	if !o.isManagedResource(clusterObj) {
 		klog.Infof("Abort deleting the resource(kind=%s, %s/%s) which exists in the member cluster %s but is not managed by Karmada.", clusterObj.GetKind(), clusterObj.GetNamespace(), clusterObj.GetName(), clusterName)
+		o.deleteVersionRecord(clusterName, objectKey)
 		return nil
 	}
 
@@ -257,7 +262,6 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 	}
 	klog.Infof("Deleted the resource(kind=%s, %s/%s) on cluster(%s).", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName)
 
-	objectKey := o.genObjectKey(desireObj)
 	o.deleteVersionRecord(dynamicClusterClient.ClusterName, objectKey)
 
 	return nil
