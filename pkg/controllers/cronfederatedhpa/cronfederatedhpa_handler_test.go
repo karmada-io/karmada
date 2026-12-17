@@ -136,6 +136,20 @@ func TestRuleCronExecutorExists(t *testing.T) {
 	assert.Equal(t, ruleName, rule.Name, "Returned rule should match the added rule")
 }
 
+func TestRuleExecutorNames(t *testing.T) {
+	handler := NewCronHandler(fake.NewClientBuilder().Build(), record.NewFakeRecorder(100))
+	cronFHPAKey := "default/test-cronhpa"
+
+	assert.Empty(t, handler.RuleExecutorNames(cronFHPAKey), "Unknown CronFederatedHPA should have no executors")
+
+	handler.AddCronExecutorIfNotExist(cronFHPAKey)
+	handler.cronExecutorMap[cronFHPAKey]["rule-a"] = RuleCron{}
+	handler.cronExecutorMap[cronFHPAKey]["rule-b"] = RuleCron{}
+	handler.cronExecutorMap["default/other-cronhpa"] = map[string]RuleCron{"rule-c": {}}
+
+	assert.ElementsMatch(t, []string{"rule-a", "rule-b"}, handler.RuleExecutorNames(cronFHPAKey).UnsortedList())
+}
+
 func TestStopRuleExecutor(t *testing.T) {
 	handler := NewCronHandler(fake.NewClientBuilder().Build(), record.NewFakeRecorder(100))
 
