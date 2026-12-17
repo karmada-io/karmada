@@ -22,6 +22,7 @@ import (
 	"net/http"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -48,8 +49,8 @@ func (v *ValidatingAdmission) Handle(_ context.Context, req admission.Request) a
 	}
 	klog.V(2).Infof("Validating ClusterPropagationPolicy(%s) for request: %s", policy.Name, req.Operation)
 
+	oldPolicy := &policyv1alpha1.ClusterPropagationPolicy{}
 	if req.Operation == admissionv1.Update {
-		oldPolicy := &policyv1alpha1.ClusterPropagationPolicy{}
 		err = v.Decoder.DecodeRaw(req.OldObject, oldPolicy)
 		if err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
@@ -72,7 +73,12 @@ func (v *ValidatingAdmission) Handle(_ context.Context, req admission.Request) a
 			policyv1alpha1.ClusterPropagationPolicyPermanentIDLabel))
 	}
 
-	errs := validation.ValidatePropagationSpec(policy.Spec, req.Namespace)
+	var errs field.ErrorList
+	if req.Operation == admissionv1.Update {
+		errs = validation.ValidatePropagationSpecUpdate(policy.Spec, oldPolicy.Spec, req.Namespace)
+	} else {
+		errs = validation.ValidatePropagationSpec(policy.Spec, req.Namespace)
+	}
 	if len(errs) != 0 {
 		klog.Error(errs)
 		return admission.Denied(errs.ToAggregate().Error())

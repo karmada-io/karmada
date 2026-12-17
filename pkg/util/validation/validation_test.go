@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -1626,6 +1627,312 @@ func TestValidateOverflowAffinities(t *testing.T) {
 					assert.Contains(t, errStr, expected)
 				}
 			}
+		})
+	}
+}
+
+func TestValidateResourceSelectors(t *testing.T) {
+	tests := []struct {
+		name        string
+		selectors   []policyv1alpha1.ResourceSelector
+		namespace   string
+		expectedErr string
+	}{
+		{
+			name: "valid label selector",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "default",
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"nginx"}},
+					},
+				},
+			}},
+			namespace:   "default",
+			expectedErr: "",
+		},
+		{
+			name: "nil label selector is valid",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "default",
+				Name:       "nginx",
+			}},
+			namespace:   "default",
+			expectedErr: "",
+		},
+		{
+			name: "label selector with lowercase operator is invalid",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "default",
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "app", Operator: "in", Values: []string{"nginx"}},
+					},
+				},
+			}},
+			namespace:   "default",
+			expectedErr: "spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator",
+		},
+		{
+			name: "label selector with In operator and no values is invalid",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "default",
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "app", Operator: metav1.LabelSelectorOpIn},
+					},
+				},
+			}},
+			namespace:   "default",
+			expectedErr: "spec.resourceSelectors[0].labelSelector.matchExpressions[0].values",
+		},
+		{
+			name: "label selector with invalid key is invalid",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "default",
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "INVALID KEY!", Operator: metav1.LabelSelectorOpExists},
+					},
+				},
+			}},
+			namespace:   "default",
+			expectedErr: "spec.resourceSelectors[0].labelSelector.matchExpressions[0].key",
+		},
+		{
+			name: "invalid label selector is rejected for cluster-scoped policy",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "app", Operator: "in", Values: []string{"nginx"}},
+					},
+				},
+			}},
+			namespace:   "",
+			expectedErr: "spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator",
+		},
+		{
+			name: "valid label selector is accepted for cluster-scoped policy",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				LabelSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"app": "nginx"},
+				},
+			}},
+			namespace:   "",
+			expectedErr: "",
+		},
+		{
+			name: "namespace mismatch is still reported",
+			selectors: []policyv1alpha1.ResourceSelector{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "other",
+			}},
+			namespace:   "default",
+			expectedErr: "namespace of resource selector must be the same as the namespace of the policy",
+		},
+		{
+			name: "only the invalid selector in the list is reported with its index",
+			selectors: []policyv1alpha1.ResourceSelector{
+				{
+					APIVersion:    "apps/v1",
+					Kind:          "Deployment",
+					Namespace:     "default",
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}},
+				},
+				{
+					APIVersion: "v1",
+					Kind:       "Service",
+					Namespace:  "default",
+					LabelSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: "app", Operator: "in", Values: []string{"nginx"}},
+						},
+					},
+				},
+			},
+			namespace:   "default",
+			expectedErr: "spec.resourceSelectors[1].labelSelector.matchExpressions[0].operator",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := validateResourceSelectors(tt.selectors, tt.namespace, field.NewPath("spec").Child("resourceSelectors"))
+			err := errs.ToAggregate()
+			if tt.expectedErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), tt.expectedErr)
+			}
+		})
+	}
+}
+
+func TestValidateClusterAffinityLabelSelector(t *testing.T) {
+	tests := []struct {
+		name        string
+		affinity    *policyv1alpha1.ClusterAffinity
+		expectedErr string
+	}{
+		{
+			name:        "nil cluster affinity is valid",
+			affinity:    nil,
+			expectedErr: "",
+		},
+		{
+			name: "valid label selector",
+			affinity: &policyv1alpha1.ClusterAffinity{
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "region", Operator: metav1.LabelSelectorOpIn, Values: []string{"us"}},
+					},
+				},
+			},
+			expectedErr: "",
+		},
+		{
+			name: "label selector with lowercase operator is invalid",
+			affinity: &policyv1alpha1.ClusterAffinity{
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "region", Operator: "in", Values: []string{"us"}},
+					},
+				},
+			},
+			expectedErr: "spec.placement.clusterAffinity.labelSelector.matchExpressions[0].operator",
+		},
+		{
+			name: "label selector with In operator and no values is invalid",
+			affinity: &policyv1alpha1.ClusterAffinity{
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "region", Operator: metav1.LabelSelectorOpIn},
+					},
+				},
+			},
+			expectedErr: "spec.placement.clusterAffinity.labelSelector.matchExpressions[0].values",
+		},
+		{
+			name: "invalid fieldSelector is still reported alongside the label selector check",
+			affinity: &policyv1alpha1.ClusterAffinity{
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "region", Operator: "in", Values: []string{"us"}},
+					},
+				},
+				FieldSelector: &policyv1alpha1.FieldSelector{
+					MatchExpressions: []corev1.NodeSelectorRequirement{
+						{Key: "unsupported", Operator: corev1.NodeSelectorOpIn, Values: []string{"x"}},
+					},
+				},
+			},
+			expectedErr: "spec.placement.clusterAffinity.fieldSelector",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidateClusterAffinity(tt.affinity, field.NewPath("spec").Child("placement").Child("clusterAffinity"))
+			err := errs.ToAggregate()
+			if tt.expectedErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), tt.expectedErr)
+			}
+		})
+	}
+}
+
+func TestValidatePropagationSpecUpdate(t *testing.T) {
+	selector := func(operator metav1.LabelSelectorOperator) *metav1.LabelSelector {
+		return &metav1.LabelSelector{
+			MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: operator, Values: []string{"nginx"}},
+			},
+		}
+	}
+	resourceSelector := func(namespace string, labelSelector *metav1.LabelSelector) policyv1alpha1.ResourceSelector {
+		return policyv1alpha1.ResourceSelector{APIVersion: "apps/v1", Kind: "Deployment", Namespace: namespace, LabelSelector: labelSelector}
+	}
+	spec := func(clusterAffinitySelector *metav1.LabelSelector, selectors ...policyv1alpha1.ResourceSelector) policyv1alpha1.PropagationSpec {
+		s := policyv1alpha1.PropagationSpec{ResourceSelectors: selectors}
+		if clusterAffinitySelector != nil {
+			s.Placement.ClusterAffinity = &policyv1alpha1.ClusterAffinity{LabelSelector: clusterAffinitySelector}
+		}
+		return s
+	}
+
+	tests := []struct {
+		name         string
+		oldSpec      policyv1alpha1.PropagationSpec
+		newSpec      policyv1alpha1.PropagationSpec
+		expectedErrs []string
+	}{
+		{
+			name:    "unchanged invalid resource selector label selector is allowed",
+			oldSpec: spec(nil, resourceSelector("default", selector("in"))),
+			newSpec: spec(nil, resourceSelector("default", selector("in"))),
+		},
+		{
+			name:    "unchanged invalid cluster affinity label selector is allowed",
+			oldSpec: spec(selector("in"), resourceSelector("default", nil)),
+			newSpec: spec(selector("in"), resourceSelector("default", nil)),
+		},
+		{
+			name:         "valid label selector changed to invalid is denied",
+			oldSpec:      spec(nil, resourceSelector("default", selector(metav1.LabelSelectorOpIn))),
+			newSpec:      spec(nil, resourceSelector("default", selector("in"))),
+			expectedErrs: []string{"spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:         "invalid label selector changed to another invalid label selector is denied",
+			oldSpec:      spec(nil, resourceSelector("default", selector("in"))),
+			newSpec:      spec(nil, resourceSelector("default", selector("notin"))),
+			expectedErrs: []string{"spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:    "new invalid label selector is denied even if an old one is invalid",
+			oldSpec: spec(nil, resourceSelector("default", selector("in"))),
+			newSpec: spec(nil,
+				resourceSelector("default", selector("in")),
+				resourceSelector("default", selector("in"))),
+			expectedErrs: []string{"spec.resourceSelectors[1].labelSelector.matchExpressions[0].operator"},
+		},
+		{
+			name:         "pre-existing errors other than label selector errors are still reported",
+			oldSpec:      spec(nil, resourceSelector("other", nil)),
+			newSpec:      spec(nil, resourceSelector("other", nil)),
+			expectedErrs: []string{"spec.resourceSelectors[0].namespace"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidatePropagationSpecUpdate(tt.newSpec, tt.oldSpec, "default")
+			var fields []string
+			for _, err := range errs {
+				fields = append(fields, err.Field)
+			}
+			assert.ElementsMatch(t, tt.expectedErrs, fields)
 		})
 	}
 }
