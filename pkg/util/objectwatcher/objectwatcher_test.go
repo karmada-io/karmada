@@ -219,15 +219,25 @@ func TestObjectWatcher_DeleteRemovesObjectAndRecord(t *testing.T) {
 	}
 }
 
+// The object was applied by Karmada once (so it has a version record), but has
+// since lost the managed-by label. Delete must leave it in place and still drop
+// the record.
 func TestObjectWatcher_DeleteKeepsUnmanagedObject(t *testing.T) {
 	h := newWatcherHarness(t, newPod("web", false))
-	h.waitForCache(t, "web", true)
+	clusterObj := h.waitForCache(t, "web", true)
+	h.watcher.recordVersion(clusterObj, testCluster)
+	if !h.hasRecord("web") {
+		t.Fatal("precondition: version record not set")
+	}
 
 	if err := h.watcher.Delete(context.TODO(), testCluster, newPod("web", true)); err != nil {
 		t.Fatalf("Delete() error = %v", err)
 	}
 	if _, err := h.member.Resource(podGVR).Namespace(metav1.NamespaceDefault).Get(context.TODO(), "web", metav1.GetOptions{}); err != nil {
 		t.Errorf("unmanaged pod was deleted from the member cluster: %v", err)
+	}
+	if h.hasRecord("web") {
+		t.Error("version record leaked for an object no longer managed by Karmada")
 	}
 }
 
@@ -242,6 +252,9 @@ func TestObjectWatcher_DeleteDropsRecordWhenObjectAlreadyGone(t *testing.T) {
 	if !h.hasRecord("web") {
 		t.Fatal("precondition: version record not set by Create()")
 	}
+	// Let the cache see the pod first, so the absence check below can't pass
+	// before the Add event is even processed.
+	h.waitForCache(t, "web", true)
 
 	if err := h.member.Resource(podGVR).Namespace(metav1.NamespaceDefault).Delete(context.TODO(), "web", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
