@@ -866,3 +866,61 @@ func TestController_onDelete(t *testing.T) {
 		assert.Equal(t, 0, len(ch))
 	})
 }
+
+// Unjoining a push-mode cluster that is not ready must not be blocked by Works
+// that preserve their resources: the member cluster can't be reached to strip
+// Karmada's metadata, and the non-preserving path already skips it.
+func TestExecutionController_PreserveOnDeletionDoesNotBlockUnjoinOfUnreadyCluster(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+		w.Spec.PreserveResourcesOnDeletion = new(true)
+	})
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+	now := metav1.Now()
+	cluster.SetDeletionTimestamp(&now)
+	cluster.SetFinalizers([]string{util.ClusterControllerFinalizer})
+
+	pod := testhelper.NewPod(podNamespace, podName)
+	pod.SetLabels(map[string]string{util.ManagedByKarmadaLabel: util.ManagedByKarmadaLabelValue})
+	restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	restMapper.Add(corev1.SchemeGroupVersion.WithKind(pod.Kind), meta.RESTScopeNamespace)
+	clientScheme := gclient.NewSchema()
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(clientScheme).
+		WithObjects(cluster, work).
+		WithStatusSubresource(work).
+		WithRESTMapper(restMapper).
+		WithInterceptorFuncs(withGVKInterceptor(clientScheme)).
+		Build()
+
+	// The informer still holds the last known object, but the cluster is unreachable.
+	dynamicClientSet := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, pod)
+	informerManager := genericmanager.NewMultiClusterInformerManager(context.Background(), fedinformer.StripUnusedFields)
+	informerManager.ForCluster(cluster.Name, dynamicClientSet, 0).Lister(corev1.SchemeGroupVersion.WithResource("pods"))
+	informerManager.Start(cluster.Name)
+	informerManager.WaitForCacheSync(cluster.Name)
+	dynamicClientSet.PrependReactor("*", "*", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, fmt.Errorf("dial tcp 10.0.0.1:6443: connect: connection refused")
+	})
+	clusterClientSetFunc := func(string, client.Client, *util.ClientOption) (*util.DynamicClusterClient, error) {
+		return &util.DynamicClusterClient{ClusterName: clusterName, DynamicClientSet: dynamicClientSet}, nil
+	}
+	c := Controller{
+		Client:          fakeClient,
+		InformerManager: informerManager,
+		EventRecorder:   record.NewFakeRecorder(10),
+		RESTMapper:      restMapper,
+		ObjectWatcher: objectwatcher.NewObjectWatcher(fakeClient, restMapper, clusterClientSetFunc, nil,
+			FakeResourceInterpreter{DefaultInterpreter: native.NewDefaultInterpreter()}, informerManager),
+	}
+
+	req := controllerruntime.Request{NamespacedName: types.NamespacedName{Namespace: work.Namespace, Name: work.Name}}
+	_, err := c.Reconcile(context.Background(), req)
+	assert.NoError(t, err)
+
+	got := &workv1alpha1.Work{}
+	err = c.Client.Get(context.Background(), req.NamespacedName, got)
+	assert.True(t, apierrors.IsNotFound(err), "work should be gone once its finalizer is removed, got err=%v finalizers=%v", err, got.Finalizers)
+}

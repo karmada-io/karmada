@@ -203,6 +203,17 @@ func (c *Controller) syncWork(ctx context.Context, clusterName string, work *wor
 }
 
 func (c *Controller) handleWorkDelete(ctx context.Context, work *workv1alpha1.Work, cluster *clusterv1alpha1.Cluster) error {
+	// The member cluster can't be reached while it is unready. Wait for it, unless it is being
+	// unjoined: then skip the member cluster, whether its resources are preserved or deleted,
+	// otherwise the unjoin process will be blocked.
+	if !util.IsClusterReady(&cluster.Status) {
+		if cluster.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("cluster(%s) not ready", cluster.Name)
+		}
+		klog.V(4).InfoS("Skip cleaning up member cluster resources as the cluster is unready and being removed", "namespace", work.Namespace, "name", work.Name, "cluster", cluster.Name)
+		return nil
+	}
+
 	if ptr.Deref(work.Spec.PreserveResourcesOnDeletion, false) {
 		if err := c.cleanupPolicyClaimMetadata(ctx, work, cluster); err != nil {
 			klog.ErrorS(err, "Failed to remove annotations and labels", "cluster", cluster.Name)
@@ -212,17 +223,10 @@ func (c *Controller) handleWorkDelete(ctx context.Context, work *workv1alpha1.Wo
 		return nil
 	}
 
-	// Abort deleting workload if cluster is unready when unjoining cluster, otherwise the unjoin process will be failed.
-	if util.IsClusterReady(&cluster.Status) {
-		err := c.tryDeleteWorkload(ctx, cluster.Name, work)
-		if err != nil {
-			klog.ErrorS(err, "Failed to delete work", "name", work.Name, "namespace", work.Namespace)
-			return err
-		}
-	} else if cluster.DeletionTimestamp.IsZero() { // cluster is unready, but not terminating
-		return fmt.Errorf("cluster(%s) not ready", cluster.Name)
+	if err := c.tryDeleteWorkload(ctx, cluster.Name, work); err != nil {
+		klog.ErrorS(err, "Failed to delete work", "name", work.Name, "namespace", work.Namespace)
+		return err
 	}
-
 	return nil
 }
 
