@@ -89,7 +89,7 @@ func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "PDB with conditions keeps member conditions and omits top-level observedGeneration",
+			name: "PDB with conditions only collects DisruptionAllowed without observedGeneration",
 			object: func() *unstructured.Unstructured {
 				pdb := &policyv1.PodDisruptionBudget{
 					TypeMeta: metav1.TypeMeta{
@@ -111,20 +111,20 @@ func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
 						},
 						Conditions: []metav1.Condition{
 							{
-								Type:               policyv1.DisruptionAllowedCondition,
-								Status:             metav1.ConditionTrue,
-								ObservedGeneration: 3,
-								LastTransitionTime: fixedConditionTime,
-								Reason:             policyv1.SufficientPodsReason,
-								Message:            "enough pods",
-							},
-							{
 								Type:               "CustomCondition",
 								Status:             metav1.ConditionTrue,
 								ObservedGeneration: 4,
 								LastTransitionTime: fixedConditionTime,
 								Reason:             "CustomReason",
 								Message:            "custom status",
+							},
+							{
+								Type:               policyv1.DisruptionAllowedCondition,
+								Status:             metav1.ConditionTrue,
+								ObservedGeneration: 3,
+								LastTransitionTime: fixedConditionTime,
+								Reason:             policyv1.SufficientPodsReason,
+								Message:            "enough pods",
 							},
 						},
 					},
@@ -145,18 +145,9 @@ func Test_reflectPodDisruptionBudgetStatus(t *testing.T) {
 						{
 							Type:               policyv1.DisruptionAllowedCondition,
 							Status:             metav1.ConditionTrue,
-							ObservedGeneration: 3,
 							LastTransitionTime: fixedConditionTime,
 							Reason:             policyv1.SufficientPodsReason,
 							Message:            "enough pods",
-						},
-						{
-							Type:               "CustomCondition",
-							Status:             metav1.ConditionTrue,
-							ObservedGeneration: 4,
-							LastTransitionTime: fixedConditionTime,
-							Reason:             "CustomReason",
-							Message:            "custom status",
 						},
 					},
 				}

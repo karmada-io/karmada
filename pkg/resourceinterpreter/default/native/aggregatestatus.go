@@ -17,12 +17,11 @@ limitations under the License.
 package native
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -607,23 +606,10 @@ func aggregatePersistentVolumeClaimStatus(object *unstructured.Unstructured, agg
 	return helper.ToUnstructured(pvc)
 }
 
-const (
-	pdbMaxFalseMessageClusters = 10
-	pdbTrueConditionMessage    = "All reported member statuses have DisruptionAllowed=True"
-	pdbFalseMessagePrefix      = "Member clusters without allowed disruptions: "
-)
-
-// pdbMemberCondition holds the DisruptionAllowed condition that one member reported.
-// condition is nil when the item has no status or no DisruptionAllowed condition.
-type pdbMemberCondition struct {
-	clusterName string
-	condition   *metav1.Condition
-}
-
 // aggregatePodDisruptionBudgetStatus sums the member counters and collects
 // DisruptedPods under "<cluster>/<pod>" keys. It merges the member
 // DisruptionAllowed conditions into at most one condition with
-// mergePodDisruptionBudgetCondition.
+// aggregateDisruptionAllowedCondition.
 func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggregatedStatusItems []workv1alpha2.AggregatedStatusItem) (*unstructured.Unstructured, error) {
 	pdb := &policyv1.PodDisruptionBudget{}
 	err := helper.ConvertToTypedObject(object, pdb)
@@ -634,12 +620,13 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 	newStatus := &policyv1.PodDisruptionBudgetStatus{
 		DisruptedPods: make(map[string]metav1.Time),
 	}
-	memberConditions := make([]pdbMemberCondition, 0, len(aggregatedStatusItems))
+	memberConditions := make(map[string]*metav1.Condition, len(aggregatedStatusItems))
 	for _, item := range aggregatedStatusItems {
 		if item.Status == nil {
-			// An item with no status adds nothing to the counters. Do not skip it:
-			// it still counts as missing data for the merged condition (rule 2).
-			memberConditions = append(memberConditions, pdbMemberCondition{clusterName: item.ClusterName})
+			// An item with no status adds nothing to the counters. Record nil for this
+			// cluster so rule 2 treats it as missing data. A later item with the same
+			// cluster name replaces the nil entry.
+			memberConditions[item.ClusterName] = nil
 			continue
 		}
 
@@ -660,15 +647,15 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 		for podName, evictionTime := range temp.DisruptedPods {
 			newStatus.DisruptedPods[item.ClusterName+"/"+podName] = evictionTime
 		}
-		memberConditions = append(memberConditions, pdbMemberCondition{
-			clusterName: item.ClusterName,
-			condition:   meta.FindStatusCondition(temp.Conditions, policyv1.DisruptionAllowedCondition),
-		})
+		memberConditions[item.ClusterName] = meta.FindStatusCondition(temp.Conditions, policyv1.DisruptionAllowedCondition)
 	}
 
-	prevCondition := meta.FindStatusCondition(pdb.Status.Conditions, policyv1.DisruptionAllowedCondition)
-	if merged := mergePodDisruptionBudgetCondition(prevCondition, memberConditions, metav1.Now()); merged != nil {
-		newStatus.Conditions = []metav1.Condition{*merged}
+	if condition := aggregateDisruptionAllowedCondition(memberConditions); condition != nil {
+		// Start from the existing condition so that lastTransitionTime only changes when the status flips.
+		if existing := meta.FindStatusCondition(pdb.Status.Conditions, policyv1.DisruptionAllowedCondition); existing != nil {
+			newStatus.Conditions = []metav1.Condition{*existing}
+		}
+		meta.SetStatusCondition(&newStatus.Conditions, *condition)
 	}
 
 	// Keep reflect.DeepEqual instead of equality.Semantic.DeepEqual, which treats
@@ -683,153 +670,71 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 	return helper.ToUnstructured(pdb)
 }
 
-// mergePodDisruptionBudgetCondition merges member DisruptionAllowed conditions
-// into at most one condition by the first matching rule:
-//
-//  1. Any member False with a reason other than InsufficientPods: False with
-//     that reason, from the first such member in cluster-name order.
-//  2. Otherwise, any item with no status, no DisruptionAllowed condition, or a
-//     status other than True or False: no condition.
-//  3. Otherwise, any member False with InsufficientPods: False with
-//     InsufficientPods.
-//  4. Otherwise, at least one item and every item True: True with
-//     SufficientPods.
-//  5. No items: no condition.
-//
-// Rule 1 comes before rule 2 so a real failure such as SyncFailed shows even
-// while another member has not reported. Rule 2 comes before rule 3 because
-// tools such as Argo CD treat InsufficientPods as healthy, which would hide a
-// member that has not reported. A nil return means the caller writes no
-// condition.
+// aggregateDisruptionAllowedCondition merges the DisruptionAllowed conditions
+// of member clusters into a single condition.
+// The first rule that matches wins:
+//  1. Any cluster reports False with a reason other than InsufficientPods,
+//     such as SyncFailed: False with that reason, as errors must not be hidden
+//     by other clusters.
+//  2. Any cluster has not reported the condition, or reports Unknown:
+//     no condition, as the overall state is not known yet.
+//  3. Any cluster reports True: True, as there is still budget in the
+//     federation.
+//  4. All clusters report False with InsufficientPods: False with InsufficientPods.
 //
 // The merged condition reflects the last reported state of the members that
 // have a Work. It does not prove that every scheduled member reported, or that
 // a report is fresh: Karmada does not tell the interpreter which members should
 // report, and the last report of a member that is not ready can stay.
-func mergePodDisruptionBudgetCondition(prev *metav1.Condition, members []pdbMemberCondition, now metav1.Time) *metav1.Condition {
-	// Collect False members and flag missing data (nil condition or status other than True or False).
-	var falseMembers []pdbMemberCondition
-	hasMissingData := false
-	for _, m := range members {
-		if m.condition == nil {
-			hasMissingData = true
-			continue
-		}
-		switch m.condition.Status {
-		case metav1.ConditionFalse:
-			falseMembers = append(falseMembers, m)
-		case metav1.ConditionTrue:
+func aggregateDisruptionAllowedCondition(memberConditions map[string]*metav1.Condition) *metav1.Condition {
+	var failed, allowed, insufficient *metav1.Condition
+	var failedCluster string
+	failedCount := 0
+	notReported := false
+	// Iterate in cluster name order so that the reason and message are stable.
+	for _, cluster := range slices.Sorted(maps.Keys(memberConditions)) {
+		condition := memberConditions[cluster]
+		switch {
+		case condition == nil || condition.Status == metav1.ConditionUnknown:
+			notReported = true
+		case condition.Status == metav1.ConditionTrue:
+			if allowed == nil {
+				allowed = condition
+			}
+		case condition.Reason == policyv1.InsufficientPodsReason:
+			if insufficient == nil {
+				insufficient = condition
+			}
 		default:
-			hasMissingData = true
+			if failed == nil {
+				failed, failedCluster = condition, cluster
+			}
+			failedCount++
 		}
 	}
 
-	// Sort by cluster name so the chosen reason and message do not depend on item order.
-	if len(falseMembers) > 1 {
-		slices.SortStableFunc(falseMembers, func(a, b pdbMemberCondition) int {
-			return cmp.Compare(a.clusterName, b.clusterName)
-		})
-	}
-
-	// Rule 1: find the first real failure (a False reason other than InsufficientPods) in cluster-name order.
-	primaryRealFailureIdx := slices.IndexFunc(falseMembers, func(m pdbMemberCondition) bool {
-		return m.condition.Reason != policyv1.InsufficientPodsReason
-	})
-
-	if primaryRealFailureIdx != -1 {
-		// Rule 1: a real failure wins over missing data and InsufficientPods.
-		return buildMergedPDBCondition(
-			prev,
-			metav1.ConditionFalse,
-			falseMembers[primaryRealFailureIdx].condition.Reason,
-			formatPDBFalseConditionMessage(falseMembers, primaryRealFailureIdx),
-			now,
-		)
-	}
-
-	if hasMissingData {
-		// Rule 2: missing data; return nil so the caller writes no condition and drops any previous one.
+	aggregated := &metav1.Condition{Type: policyv1.DisruptionAllowedCondition}
+	switch {
+	case failed != nil:
+		aggregated.Status = metav1.ConditionFalse
+		aggregated.Reason = failed.Reason
+		// Only the first failed cluster is reported to keep the message short.
+		aggregated.Message = fmt.Sprintf("cluster(%s): %s", failedCluster, failed.Message)
+		if failedCount > 1 {
+			aggregated.Message = fmt.Sprintf("%d clusters failed, only the first one is shown: %s", failedCount, aggregated.Message)
+		}
+	case notReported:
+		return nil
+	case allowed != nil:
+		aggregated.Status = metav1.ConditionTrue
+		aggregated.Reason = allowed.Reason
+	case insufficient != nil:
+		aggregated.Status = metav1.ConditionFalse
+		aggregated.Reason = insufficient.Reason
+	default:
 		return nil
 	}
-
-	if len(falseMembers) > 0 {
-		// Rule 3: remaining False members all have InsufficientPods; the first in cluster-name order leads the message.
-		return buildMergedPDBCondition(
-			prev,
-			metav1.ConditionFalse,
-			falseMembers[0].condition.Reason,
-			formatPDBFalseConditionMessage(falseMembers, 0),
-			now,
-		)
-	}
-
-	if len(members) > 0 {
-		// Rule 4: at least one item exists, and every item reports True.
-		return buildMergedPDBCondition(
-			prev,
-			metav1.ConditionTrue,
-			policyv1.SufficientPodsReason,
-			pdbTrueConditionMessage,
-			now,
-		)
-	}
-
-	// Rule 5: no items; return nil so the caller writes no condition and drops any previous one.
-	return nil
-}
-
-// buildMergedPDBCondition builds the merged DisruptionAllowed condition.
-// It keeps prev.LastTransitionTime while the status stays the same; a new
-// condition or a status change uses now. It leaves ObservedGeneration unset
-// because member generations do not match the generation of the Karmada object.
-func buildMergedPDBCondition(prev *metav1.Condition, status metav1.ConditionStatus, reason, message string, now metav1.Time) *metav1.Condition {
-	lastTransitionTime := now
-	if prev != nil && prev.Status == status {
-		lastTransitionTime = prev.LastTransitionTime
-	}
-	return &metav1.Condition{
-		Type:               policyv1.DisruptionAllowedCondition,
-		Status:             status,
-		LastTransitionTime: lastTransitionTime,
-		Reason:             reason,
-		Message:            message,
-	}
-}
-
-// formatPDBFalseConditionMessage formats a False DisruptionAllowed message from
-// falseMembers sorted by cluster name. It lists the member that set the merged
-// reason first (falseMembers[primaryIdx]), then every other False member in
-// cluster-name order, each with its reason. It names at most
-// pdbMaxFalseMessageClusters members and appends ", and N more" when more False
-// members exist.
-func formatPDBFalseConditionMessage(falseMembers []pdbMemberCondition, primaryIdx int) string {
-	var b strings.Builder
-	b.WriteString(pdbFalseMessagePrefix)
-
-	writeEntry := func(m pdbMemberCondition) {
-		b.WriteString(m.clusterName)
-		b.WriteString(": ")
-		b.WriteString(m.condition.Reason)
-	}
-
-	writeEntry(falseMembers[primaryIdx])
-	written := 1
-	for i, m := range falseMembers {
-		if i == primaryIdx {
-			continue
-		}
-		if written == pdbMaxFalseMessageClusters {
-			break
-		}
-		b.WriteString(", ")
-		writeEntry(m)
-		written++
-	}
-
-	if remaining := len(falseMembers) - written; remaining > 0 {
-		fmt.Fprintf(&b, ", and %d more", remaining)
-	}
-	return b.String()
+	return aggregated
 }
 
 func aggregateHorizontalPodAutoscalerStatus(object *unstructured.Unstructured, aggregatedStatusItems []workv1alpha2.AggregatedStatusItem) (*unstructured.Unstructured, error) {
