@@ -144,40 +144,43 @@ func reconcileEtcdPVCMetadata(client clientset.Interface, sts *appsv1.StatefulSe
 		if err != nil {
 			return fmt.Errorf("failed to get etcd PVC %s: %w", pvcName, err)
 		}
-
-		updated := pvc.DeepCopy()
-		changed := false
-		if len(desiredLabels) > 0 {
-			if updated.Labels == nil {
-				updated.Labels = make(map[string]string)
-			}
-			for key, value := range desiredLabels {
-				if updated.Labels[key] != value {
-					updated.Labels[key] = value
-					changed = true
-				}
-			}
-		}
-		if len(desiredAnnotations) > 0 {
-			if updated.Annotations == nil {
-				updated.Annotations = make(map[string]string)
-			}
-			for key, value := range desiredAnnotations {
-				if updated.Annotations[key] != value {
-					updated.Annotations[key] = value
-					changed = true
-				}
-			}
-		}
-		if !changed {
-			continue
-		}
-		if _, err := client.CoreV1().PersistentVolumeClaims(sts.Namespace).Update(context.TODO(), updated, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("failed to update metadata of etcd PVC %s: %w", pvcName, err)
+		if err := updateEtcdPVCMetadata(client, pvc, desiredLabels, desiredAnnotations); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+func updateEtcdPVCMetadata(client clientset.Interface, pvc *corev1.PersistentVolumeClaim, desiredLabels, desiredAnnotations map[string]string) error {
+	updated := pvc.DeepCopy()
+	var labelsChanged, annotationsChanged bool
+	updated.Labels, labelsChanged = mergeMetadata(updated.Labels, desiredLabels)
+	updated.Annotations, annotationsChanged = mergeMetadata(updated.Annotations, desiredAnnotations)
+	if !labelsChanged && !annotationsChanged {
+		return nil
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims(updated.Namespace).Update(context.TODO(), updated, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("failed to update metadata of etcd PVC %s: %w", pvc.Name, err)
+	}
+	return nil
+}
+
+func mergeMetadata(current, desired map[string]string) (map[string]string, bool) {
+	if len(desired) == 0 {
+		return current, false
+	}
+	if current == nil {
+		current = make(map[string]string, len(desired))
+	}
+	changed := false
+	for key, value := range desired {
+		if current[key] != value {
+			current[key] = value
+			changed = true
+		}
+	}
+	return current, changed
 }
 
 func createEtcdService(client clientset.Interface, name, namespace string) error {
