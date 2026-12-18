@@ -26,6 +26,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -345,6 +347,17 @@ func reflectPodDisruptionBudgetStatus(object *unstructured.Unstructured) (*runti
 		DesiredHealthy:     pdbStatus.DesiredHealthy,
 		CurrentHealthy:     pdbStatus.CurrentHealthy,
 		DisruptedPods:      pdbStatus.DisruptedPods,
+	}
+	// Only the DisruptionAllowed condition is collected. Its observedGeneration is
+	// left out as the generation of a member cluster means nothing on the control plane.
+	if condition := meta.FindStatusCondition(pdbStatus.Conditions, policyv1.DisruptionAllowedCondition); condition != nil {
+		grabStatus.Conditions = []metav1.Condition{{
+			Type:               condition.Type,
+			Status:             condition.Status,
+			Reason:             condition.Reason,
+			Message:            condition.Message,
+			LastTransitionTime: condition.LastTransitionTime,
+		}}
 	}
 	return helper.BuildStatusRawExtension(grabStatus)
 }
