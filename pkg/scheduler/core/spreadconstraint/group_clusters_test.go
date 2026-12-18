@@ -422,6 +422,34 @@ func Test_CalcGroupScoreForDuplicate(t *testing.T) {
 	}
 }
 
+func availableReplicasByName(replicas map[string]int32) func([]*clusterv1alpha1.Cluster, *workv1alpha2.ResourceBindingSpec) []workv1alpha2.TargetCluster {
+	return func(clusters []*clusterv1alpha1.Cluster, _ *workv1alpha2.ResourceBindingSpec) []workv1alpha2.TargetCluster {
+		result := make([]workv1alpha2.TargetCluster, len(clusters))
+		for i, cluster := range clusters {
+			result[i] = workv1alpha2.TargetCluster{Name: cluster.Name, Replicas: replicas[cluster.Name]}
+		}
+		return result
+	}
+}
+
+func zoneClusterReplicas(info *GroupClustersInfo, zone, clusterName string) (int64, bool) {
+	for _, cluster := range info.Zones[zone].Clusters {
+		if cluster.Name == clusterName {
+			return cluster.AvailableReplicas, true
+		}
+	}
+	return 0, false
+}
+
+func clusterReplicas(info *GroupClustersInfo, clusterName string) (int64, bool) {
+	for _, cluster := range info.Clusters {
+		if cluster.Name == clusterName {
+			return cluster.AvailableReplicas, true
+		}
+	}
+	return 0, false
+}
+
 func TestGroupClustersWithScoreMultiZoneReplicas(t *testing.T) {
 	multiZoneCluster := NewClusterWithTopology("multi-zone", "P1", "R1", "zone-a")
 	multiZoneCluster.Spec.Zones = []string{"zone-b", "zone-a"}
@@ -439,20 +467,9 @@ func TestGroupClustersWithScoreMultiZoneReplicas(t *testing.T) {
 		},
 	}
 	spec := &workv1alpha2.ResourceBindingSpec{Placement: placement}
-	calAvailableReplicasFunc := func(clusters []*clusterv1alpha1.Cluster, _ *workv1alpha2.ResourceBindingSpec) []workv1alpha2.TargetCluster {
-		available := make([]workv1alpha2.TargetCluster, len(clusters))
-		for i, cluster := range clusters {
-			available[i].Name = cluster.Name
-			if cluster.Name == "multi-zone" {
-				available[i].Replicas = 5
-			} else {
-				available[i].Replicas = 6
-			}
-		}
-		return available
-	}
+	available := map[string]int32{"multi-zone": 5, "single-zone": 6}
 
-	info := GroupClustersWithScore(clustersScore, placement, spec, &workv1alpha2.ResourceBindingStatus{}, calAvailableReplicasFunc)
+	info := GroupClustersWithScore(clustersScore, placement, spec, &workv1alpha2.ResourceBindingStatus{}, availableReplicasByName(available))
 
 	if got := info.Zones["zone-a"].AvailableReplicas; got != 3 {
 		t.Errorf("zone-a AvailableReplicas = %d, want 3", got)
@@ -460,21 +477,14 @@ func TestGroupClustersWithScoreMultiZoneReplicas(t *testing.T) {
 	if got := info.Zones["zone-b"].AvailableReplicas; got != 8 {
 		t.Errorf("zone-b AvailableReplicas = %d, want 8", got)
 	}
-	for _, cluster := range info.Zones["zone-a"].Clusters {
-		if cluster.Name == "multi-zone" && cluster.AvailableReplicas != 3 {
-			t.Errorf("multi-zone AvailableReplicas in zone-a = %d, want 3", cluster.AvailableReplicas)
-		}
+	if got, ok := zoneClusterReplicas(info, "zone-a", "multi-zone"); !ok || got != 3 {
+		t.Errorf("multi-zone AvailableReplicas in zone-a = %d (found=%v), want 3", got, ok)
 	}
-	for _, cluster := range info.Zones["zone-b"].Clusters {
-		if cluster.Name == "multi-zone" && cluster.AvailableReplicas != 2 {
-			t.Errorf("multi-zone AvailableReplicas in zone-b = %d, want 2", cluster.AvailableReplicas)
-		}
+	if got, ok := zoneClusterReplicas(info, "zone-b", "multi-zone"); !ok || got != 2 {
+		t.Errorf("multi-zone AvailableReplicas in zone-b = %d (found=%v), want 2", got, ok)
 	}
-
-	for _, cluster := range info.Clusters {
-		if cluster.Name == "multi-zone" && cluster.AvailableReplicas != 5 {
-			t.Errorf("multi-zone cluster AvailableReplicas = %d, want 5", cluster.AvailableReplicas)
-		}
+	if got, ok := clusterReplicas(info, "multi-zone"); !ok || got != 5 {
+		t.Errorf("multi-zone cluster AvailableReplicas = %d (found=%v), want 5", got, ok)
 	}
 
 	for _, zone := range []string{"zone-a", "zone-b"} {
@@ -484,5 +494,36 @@ func TestGroupClustersWithScoreMultiZoneReplicas(t *testing.T) {
 		if _, ok := info.Providers["P1"].Zones[zone]; !ok {
 			t.Errorf("provider P1 is missing zone %s", zone)
 		}
+	}
+}
+
+func TestGroupClustersWithScoreSortsZoneClustersByLocalCapacity(t *testing.T) {
+	multiZoneCluster := NewClusterWithTopology("multi-zone", "P1", "R1", "zone-a")
+	multiZoneCluster.Spec.Zones = []string{"zone-a", "zone-b"}
+	singleZoneCluster := NewClusterWithTopology("single-zone", "P1", "R1", "zone-b")
+
+	clustersScore := framework.ClusterScoreList{
+		{Cluster: multiZoneCluster, Score: 50},
+		{Cluster: singleZoneCluster, Score: 50},
+	}
+	placement := &policyv1alpha1.Placement{
+		SpreadConstraints: []policyv1alpha1.SpreadConstraint{
+			{SpreadByField: policyv1alpha1.SpreadByFieldZone, MinGroups: 1, MaxGroups: 2},
+		},
+	}
+	spec := &workv1alpha2.ResourceBindingSpec{Placement: placement}
+	available := map[string]int32{"multi-zone": 10, "single-zone": 6}
+
+	info := GroupClustersWithScore(clustersScore, placement, spec, &workv1alpha2.ResourceBindingStatus{}, availableReplicasByName(available))
+
+	zoneB := info.Zones["zone-b"]
+	if len(zoneB.Clusters) != 2 {
+		t.Fatalf("zone-b has %d clusters, want 2", len(zoneB.Clusters))
+	}
+	if zoneB.Clusters[0].Name != "single-zone" || zoneB.Clusters[0].AvailableReplicas != 6 {
+		t.Errorf("zone-b first cluster = %s(%d), want single-zone(6)", zoneB.Clusters[0].Name, zoneB.Clusters[0].AvailableReplicas)
+	}
+	if zoneB.Clusters[1].Name != "multi-zone" || zoneB.Clusters[1].AvailableReplicas != 5 {
+		t.Errorf("zone-b second cluster = %s(%d), want multi-zone(5)", zoneB.Clusters[1].Name, zoneB.Clusters[1].AvailableReplicas)
 	}
 }

@@ -438,6 +438,12 @@ func (info *GroupClustersInfo) generateZoneInfo(spreadConstraints []policyv1alph
 	}
 
 	for zone, zoneInfo := range info.Zones {
+		sortClusters(zoneInfo.Clusters, func(i *ClusterDetailInfo, j *ClusterDetailInfo) *bool {
+			if i.AvailableReplicas != j.AvailableReplicas {
+				return new(i.AvailableReplicas > j.AvailableReplicas)
+			}
+			return nil
+		})
 		zoneInfo.Score = info.calcGroupScore(zoneInfo.Clusters, rbSpec, minGroups)
 		info.Zones[zone] = zoneInfo
 	}
