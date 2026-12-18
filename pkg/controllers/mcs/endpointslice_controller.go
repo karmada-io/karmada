@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	mcsv1alpha1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	workv1alpha1 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -44,6 +45,9 @@ import (
 
 // EndpointSliceControllerName is the controller name that will be used when reporting events and metrics.
 const EndpointSliceControllerName = "endpointslice-controller"
+
+// mcsSourceClusterLabel identifies the exporting member within the ClusterSet.
+const mcsSourceClusterLabel = "multicluster.kubernetes.io/source-cluster"
 
 // EndpointSliceController is to collect EndpointSlice which reported by member cluster from executionNamespace to serviceexport namespace.
 type EndpointSliceController struct {
@@ -135,6 +139,7 @@ func (c *EndpointSliceController) collectEndpointSliceFromWork(ctx context.Conte
 		return err
 	}
 
+	serviceName := work.Labels[util.ServiceNameLabel]
 	for _, manifest := range work.Spec.Workload.Manifests {
 		unstructObj := &unstructured.Unstructured{}
 		if err := unstructObj.UnmarshalJSON(manifest.Raw); err != nil {
@@ -152,8 +157,10 @@ func (c *EndpointSliceController) collectEndpointSliceFromWork(ctx context.Conte
 		desiredEndpointSlice := deriveEndpointSlice(endpointSlice, clusterName)
 		desiredEndpointSlice.Labels = util.DedupeAndMergeLabels(desiredEndpointSlice.Labels, map[string]string{
 			workv1alpha2.WorkPermanentIDLabel: work.Labels[workv1alpha2.WorkPermanentIDLabel],
-			discoveryv1.LabelServiceName:      names.GenerateDerivedServiceName(work.Labels[util.ServiceNameLabel]),
+			discoveryv1.LabelServiceName:      names.GenerateDerivedServiceName(serviceName),
 			discoveryv1.LabelManagedBy:        util.EndpointSliceControllerLabelValue,
+			mcsv1alpha1.LabelServiceName:      serviceName,
+			mcsSourceClusterLabel:             clusterName,
 		})
 		desiredEndpointSlice.Annotations = util.DedupeAndMergeAnnotations(desiredEndpointSlice.Annotations, map[string]string{
 			workv1alpha2.WorkNamespaceAnnotation: work.Namespace,
