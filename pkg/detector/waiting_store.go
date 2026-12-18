@@ -17,17 +17,16 @@ limitations under the License.
 package detector
 
 import (
-	"slices"
 	"sync"
 	"sync/atomic"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
+	"github.com/karmada-io/karmada/pkg/util"
 	"github.com/karmada-io/karmada/pkg/util/fedinformer/keys"
 )
 
@@ -48,11 +47,7 @@ type waitingObjectStore struct {
 type waitingObjectSelector struct {
 	gvk       schema.GroupVersionKind
 	namespace string
-	// matchAll means the merged selectors select every object in scope, so
-	// names and labels cannot narrow the result any further.
-	matchAll bool
-	names    map[string]struct{}
-	labels   []labels.Selector
+	matcher   util.ResourceSelectorMatcher
 }
 
 // Store adds the object identified by key or updates its labels, and returns
@@ -111,23 +106,18 @@ func (s *waitingObjectStore) Match(resourceSelectors []policyv1alpha1.ResourceSe
 
 // matchSelector adds the waiting objects selected by matcher to matched.
 func (s *waitingObjectStore) matchSelector(selector waitingObjectSelector, matched sets.Set[keys.ClusterWideKey]) {
-	for name := range selector.names {
-		s.matchName(selector.gvk, selector.namespace, name, matched)
-	}
-	if !selector.matchAll && len(selector.labels) == 0 {
-		return
-	}
+	names := selector.matcher.Names()
 
 	// A namespaced matcher only needs to inspect that namespace's bucket.
 	if selector.namespace != "" {
-		s.matchLabelBucket(selector, selector.namespace, matched)
+		s.matchBucket(selector, names, selector.namespace, matched)
 		return
 	}
 
 	// All objects of a GVK share the same scope, so a waiting object in the
 	// empty-namespace bucket means the GVK is cluster-scoped.
 	if objects := s.getObjectsBucket(selector.gvk, ""); notEmpty(objects) {
-		s.matchLabelBucket(selector, "", matched)
+		s.matchBucket(selector, names, "", matched)
 		return
 	}
 
@@ -138,50 +128,33 @@ func (s *waitingObjectStore) matchSelector(selector waitingObjectSelector, match
 		return
 	}
 	namespaces.(*sync.Map).Range(func(namespace, _ any) bool {
-		s.matchLabelBucket(selector, namespace.(string), matched)
+		s.matchBucket(selector, names, namespace.(string), matched)
 		return true
 	})
 }
 
-// matchName adds the waiting object of the given name to matched.
-func (s *waitingObjectStore) matchName(gvk schema.GroupVersionKind, namespace, name string, matched sets.Set[keys.ClusterWideKey]) {
-	if namespace != "" {
-		objects := s.getObjectsBucket(gvk, namespace)
-		if objects == nil {
-			return
-		}
-		if _, exists := objects.Load(name); exists {
-			matched.Insert(waitingObjectKey(gvk, namespace, name))
-		}
-		return
-	}
-
-	// A waiting object in the empty-namespace bucket means the GVK is
-	// cluster-scoped, so the namespace buckets cannot hold a match.
-	if objects := s.getObjectsBucket(gvk, ""); notEmpty(objects) {
-		if _, exists := objects.Load(name); exists {
-			matched.Insert(waitingObjectKey(gvk, "", name))
-		}
-		return
-	}
-
-	namespaces, exists := s.cache.Load(gvk)
-	if !exists {
-		return
-	}
-	namespaces.(*sync.Map).Range(func(namespace, objects any) bool {
-		if _, exists := objects.(*sync.Map).Load(name); exists {
-			matched.Insert(waitingObjectKey(gvk, namespace.(string), name))
-		}
-		return true
-	})
-}
-
-// matchLabelBucket adds the objects of the namespace bucket selected by the
-// matcher to matched.
-func (s *waitingObjectStore) matchLabelBucket(matcher waitingObjectSelector, namespace string, matched sets.Set[keys.ClusterWideKey]) {
-	objects := s.getObjectsBucket(matcher.gvk, namespace)
+// matchBucket adds the objects of the namespace bucket selected by the matcher
+// to matched. Name rules use the matcher's name index for one map lookup per
+// name; label and match-all rules scan the bucket through the shared predicate.
+func (s *waitingObjectStore) matchBucket(selector waitingObjectSelector, names []string, namespace string, matched sets.Set[keys.ClusterWideKey]) {
+	objects := s.getObjectsBucket(selector.gvk, namespace)
 	if objects == nil {
+		return
+	}
+
+	// Each selected name is looked up directly instead of walking the bucket.
+	for _, name := range names {
+		objectValue, exists := objects.Load(name)
+		if !exists {
+			continue
+		}
+		objectLabels := objectValue.(map[string]string)
+		if selector.matcher.Matches(name, objectLabels) {
+			matched.Insert(waitingObjectKey(selector.gvk, namespace, name))
+		}
+	}
+
+	if !selector.matcher.NeedsScan() {
 		return
 	}
 
@@ -189,22 +162,12 @@ func (s *waitingObjectStore) matchLabelBucket(matcher waitingObjectSelector, nam
 	// indexes. Matching only schedules another resource reconciliation, which
 	// validates the current object and policy state before taking action.
 	objects.Range(func(name, objectValue any) bool {
-		if matcher.matchAll || matcher.matchesLabels(objectValue.(map[string]string)) {
-			matched.Insert(waitingObjectKey(matcher.gvk, namespace, name.(string)))
+		objectLabels := objectValue.(map[string]string)
+		if selector.matcher.Matches(name.(string), labels.Set(objectLabels)) {
+			matched.Insert(waitingObjectKey(selector.gvk, namespace, name.(string)))
 		}
 		return true
 	})
-}
-
-// matchesLabels reports whether any label selector of the matcher matches.
-func (m waitingObjectSelector) matchesLabels(objectLabels map[string]string) bool {
-	labelSet := labels.Set(objectLabels)
-	for _, selector := range m.labels {
-		if selector.Matches(labelSet) {
-			return true
-		}
-	}
-	return false
 }
 
 // waitingObjectKey builds the key of an object inside the bucket of the given
@@ -219,30 +182,6 @@ func waitingObjectKey(gvk schema.GroupVersionKind, namespace, name string) keys.
 	}
 }
 
-// add merges a compiled selector into the group. A match-all selector absorbs
-// everything of the same scope, so later selectors cannot narrow the result.
-func (m *waitingObjectSelector) add(name string, labelSelector labels.Selector) {
-	switch {
-	case m.matchAll:
-		// The scope is already fully selected.
-	case name != "":
-		if m.names == nil {
-			m.names = make(map[string]struct{})
-		}
-		m.names[name] = struct{}{}
-	case labelSelector == nil || labelSelector.Empty():
-		m.matchAll = true
-		m.names = nil
-		m.labels = nil
-	default:
-		if !slices.ContainsFunc(m.labels, func(existing labels.Selector) bool {
-			return existing.String() == labelSelector.String()
-		}) {
-			m.labels = append(m.labels, labelSelector)
-		}
-	}
-}
-
 // compileWaitingObjectSelectors compiles resource selectors and merges the ones
 // that share a GVK and namespace. A match-all selector absorbs every other
 // selector of the same scope, so matching only has to walk each group of
@@ -254,17 +193,13 @@ func compileWaitingObjectSelectors(resourceSelectors []policyv1alpha1.ResourceSe
 		if err != nil {
 			continue
 		}
+		compiled, err := util.CompileResourceSelector(resourceSelector)
+		if err != nil {
+			continue
+		}
 
 		gvk := groupVersion.WithKind(resourceSelector.Kind)
 		namespace := resourceSelector.Namespace
-		name := resourceSelector.Name
-		var labelSelector labels.Selector
-		if name == "" && resourceSelector.LabelSelector != nil {
-			labelSelector, err = metav1.LabelSelectorAsSelector(resourceSelector.LabelSelector)
-			if err != nil {
-				continue
-			}
-		}
 
 		namespaces := byGVK[gvk]
 		if namespaces == nil {
@@ -277,12 +212,12 @@ func compileWaitingObjectSelectors(resourceSelectors []policyv1alpha1.ResourceSe
 			namespaces[namespace] = selector
 		}
 
-		selector.add(name, labelSelector)
+		selector.matcher.Add(compiled)
 	}
 
 	matchers := make([]waitingObjectSelector, 0, len(resourceSelectors))
 	for _, namespaces := range byGVK {
-		if global := namespaces[""]; global != nil && global.matchAll {
+		if global := namespaces[""]; global != nil && global.matcher.MatchesAll() {
 			matchers = append(matchers, *global)
 			continue
 		}

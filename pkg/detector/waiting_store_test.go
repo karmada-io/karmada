@@ -17,11 +17,11 @@ limitations under the License.
 package detector
 
 import (
-	"maps"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
@@ -203,10 +203,21 @@ func TestWaitingObjectStoreNamespaceLessSelectorClusterScopedFastPath(t *testing
 }
 
 func TestCompileWaitingObjectSelectorsAbsorbsMatchAll(t *testing.T) {
+	type matcherCheck struct {
+		name   string
+		labels labels.Set
+		want   bool
+	}
+	type wantMatcher struct {
+		matchAll  bool
+		names     []string
+		needsScan bool
+		checks    []matcherCheck
+	}
 	tests := []struct {
 		name      string
 		selectors []policyv1alpha1.ResourceSelector
-		want      map[string]waitingObjectSelector
+		want      map[string]wantMatcher
 	}{
 		{
 			name: "global match-all absorbs every selector of the GVK",
@@ -218,8 +229,15 @@ func TestCompileWaitingObjectSelectorsAbsorbsMatchAll(t *testing.T) {
 				},
 				{APIVersion: "apps/v1", Kind: "Deployment"},
 			},
-			want: map[string]waitingObjectSelector{
-				"": {matchAll: true},
+			want: map[string]wantMatcher{
+				"": {
+					matchAll:  true,
+					needsScan: true,
+					checks: []matcherCheck{
+						{name: "demo", labels: labels.Set{"env": "prod"}, want: true},
+						{name: "anything", want: true},
+					},
+				},
 			},
 		},
 		{
@@ -233,9 +251,21 @@ func TestCompileWaitingObjectSelectorsAbsorbsMatchAll(t *testing.T) {
 				{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-a"},
 				{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-b", Name: "other"},
 			},
-			want: map[string]waitingObjectSelector{
-				"team-a": {namespace: "team-a", matchAll: true},
-				"team-b": {namespace: "team-b", names: map[string]struct{}{"other": {}}},
+			want: map[string]wantMatcher{
+				"team-a": {
+					matchAll:  true,
+					needsScan: true,
+					checks: []matcherCheck{
+						{name: "demo", labels: labels.Set{"env": "prod"}, want: true},
+					},
+				},
+				"team-b": {
+					names: []string{"other"},
+					checks: []matcherCheck{
+						{name: "other", want: true},
+						{name: "demo", labels: labels.Set{"env": "prod"}, want: false},
+					},
+				},
 			},
 		},
 		{
@@ -245,9 +275,28 @@ func TestCompileWaitingObjectSelectorsAbsorbsMatchAll(t *testing.T) {
 				{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-a", Name: "demo"},
 				{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-b", Name: "other"},
 			},
-			want: map[string]waitingObjectSelector{
-				"team-a": {namespace: "team-a", names: map[string]struct{}{"demo": {}}},
-				"team-b": {namespace: "team-b", names: map[string]struct{}{"other": {}}},
+			want: map[string]wantMatcher{
+				"team-a": {names: []string{"demo"}},
+				"team-b": {names: []string{"other"}},
+			},
+		},
+		{
+			name: "empty label selector absorbs selectors of its namespace",
+			selectors: []policyv1alpha1.ResourceSelector{
+				{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-a", Name: "demo"},
+				{
+					APIVersion: "apps/v1", Kind: "Deployment", Namespace: "team-a",
+					LabelSelector: &metav1.LabelSelector{},
+				},
+			},
+			want: map[string]wantMatcher{
+				"team-a": {
+					matchAll:  true,
+					needsScan: true,
+					checks: []matcherCheck{
+						{name: "missing", want: true},
+					},
+				},
 			},
 		},
 	}
@@ -263,8 +312,20 @@ func TestCompileWaitingObjectSelectorsAbsorbsMatchAll(t *testing.T) {
 				if !exists {
 					t.Fatalf("unexpected matcher for namespace %q: %+v", matcher.namespace, matcher)
 				}
-				if matcher.matchAll != want.matchAll || !maps.Equal(matcher.names, want.names) || len(matcher.labels) != len(want.labels) {
-					t.Fatalf("matcher for namespace %q = %+v, want %+v", matcher.namespace, matcher, want)
+				if matcher.matcher.MatchesAll() != want.matchAll {
+					t.Fatalf("matcher for namespace %q MatchesAll() = %v, want %v", matcher.namespace, matcher.matcher.MatchesAll(), want.matchAll)
+				}
+				if got := matcher.matcher.Names(); len(got) != len(want.names) || !sets.New(got...).Equal(sets.New(want.names...)) {
+					t.Fatalf("matcher for namespace %q Names() = %v, want %v", matcher.namespace, got, want.names)
+				}
+				if matcher.matcher.NeedsScan() != want.needsScan {
+					t.Fatalf("matcher for namespace %q NeedsScan() = %v, want %v", matcher.namespace, matcher.matcher.NeedsScan(), want.needsScan)
+				}
+				for _, check := range want.checks {
+					if got := matcher.matcher.Matches(check.name, check.labels); got != check.want {
+						t.Fatalf("matcher for namespace %q Matches(%q, %v) = %v, want %v",
+							matcher.namespace, check.name, check.labels, got, check.want)
+					}
 				}
 			}
 		})
@@ -336,8 +397,15 @@ func TestCompileWaitingObjectSelectorsDropsInvalidAndDuplicateSelectors(t *testi
 	if len(matchers) != 1 {
 		t.Fatalf("compileWaitingObjectSelectors() returned %d matchers, want 1", len(matchers))
 	}
-	if len(matchers[0].labels) != 1 {
-		t.Fatalf("matcher has %d label selectors, want 1; invalid and duplicate selectors must be dropped", len(matchers[0].labels))
+	matcher := matchers[0].matcher
+	if matcher.MatchesAll() {
+		t.Fatalf("matcher = %+v, want a label-only matcher after dropping invalid selectors", matcher)
+	}
+	if len(matcher.Names()) != 0 || !matcher.NeedsScan() {
+		t.Fatalf("matcher Names() = %v, NeedsScan() = %v; want a label-only matcher that scans the bucket", matcher.Names(), matcher.NeedsScan())
+	}
+	if !matcher.Matches("prod", labels.Set{"env": "prod"}) || matcher.Matches("prod", labels.Set{"env": "dev"}) {
+		t.Fatal("matcher must keep the valid label selector and drop duplicate or invalid selectors")
 	}
 }
 

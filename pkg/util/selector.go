@@ -51,6 +51,123 @@ func ResourceMatches(resource *unstructured.Unstructured, rs policyv1alpha1.Reso
 	return ResourceSelectorPriority(resource, rs) > PriorityMisMatch
 }
 
+// ResourceSelectorMatcher is a compiled matcher for one or more
+// ResourceSelectors that share the same APIVersion, Kind and namespace scope.
+// Its zero value matches nothing.
+type ResourceSelectorMatcher struct {
+	matchAll bool
+	names    map[string]struct{}
+	labels   []labels.Selector
+}
+
+// CompileResourceSelector compiles a single ResourceSelector into a matcher.
+// It returns an error if the label selector is invalid.
+func CompileResourceSelector(rs policyv1alpha1.ResourceSelector) (ResourceSelectorMatcher, error) {
+	var matcher ResourceSelectorMatcher
+	// case 1, 2: name not empty, don't need to consult selector.
+	if len(rs.Name) > 0 {
+		matcher.names = map[string]struct{}{rs.Name: {}}
+		return matcher, nil
+	}
+
+	// case 4: short path, both name and selector empty, matches all
+	if rs.LabelSelector == nil {
+		matcher.matchAll = true
+		return matcher, nil
+	}
+
+	// case 3: matches with selector
+	labelSelector, err := metav1.LabelSelectorAsSelector(rs.LabelSelector)
+	if err != nil {
+		return ResourceSelectorMatcher{}, err
+	}
+	if labelSelector.Empty() {
+		matcher.matchAll = true
+		return matcher, nil
+	}
+	matcher.labels = []labels.Selector{labelSelector}
+	return matcher, nil
+}
+
+// Add merges the selectors of another matcher of the same scope into m. A
+// match-all selector, including one with an empty label selector, absorbs all
+// other selectors because it already selects every resource in the scope.
+func (m *ResourceSelectorMatcher) Add(other ResourceSelectorMatcher) {
+	if m.MatchesAll() || other.MatchesAll() {
+		m.matchAll = true
+		m.names = nil
+		m.labels = nil
+		return
+	}
+
+	if len(other.names) > 0 {
+		if m.names == nil {
+			m.names = make(map[string]struct{}, len(other.names))
+		}
+		for name := range other.names {
+			m.names[name] = struct{}{}
+		}
+	}
+
+	for _, labelSelector := range other.labels {
+		if !slices.ContainsFunc(m.labels, func(existing labels.Selector) bool {
+			return existing.String() == labelSelector.String()
+		}) {
+			m.labels = append(m.labels, labelSelector)
+		}
+	}
+}
+
+// MatchesAll reports whether the matcher selects every resource in its scope,
+// either through an empty selector or an empty label selector.
+func (m ResourceSelectorMatcher) MatchesAll() bool {
+	return m.matchAll
+}
+
+// Names returns the exact names selected by the name rules of the matcher. It
+// exposes index structure only: callers may use the names as lookup keys,
+// while match decisions stay in Matches. The order is unspecified.
+func (m ResourceSelectorMatcher) Names() []string {
+	if len(m.names) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(m.names))
+	for name := range m.names {
+		names = append(names, name)
+	}
+	return names
+}
+
+// NeedsScan reports whether the matcher has rules beyond exact names, so that
+// looking up Names alone cannot enumerate every match. It is structural
+// information for index-based callers, not a match predicate.
+func (m ResourceSelectorMatcher) NeedsScan() bool {
+	return m.matchAll || len(m.labels) > 0
+}
+
+// Matches reports whether the matcher selects a resource with the given name
+// and labels.
+func (m ResourceSelectorMatcher) Matches(name string, objectLabels labels.Set) bool {
+	return m.Priority(name, objectLabels) > PriorityMisMatch
+}
+
+// Priority returns the implicit priority between the compiled matching rule
+// and a resource with the given name and labels.
+func (m ResourceSelectorMatcher) Priority(name string, objectLabels labels.Set) ImplicitPriority {
+	if _, exists := m.names[name]; exists {
+		return PriorityMatchName
+	}
+	if m.matchAll {
+		return PriorityMatchAll
+	}
+	for _, selector := range m.labels {
+		if selector.Matches(objectLabels) {
+			return PriorityMatchLabelSelector
+		}
+	}
+	return PriorityMisMatch
+}
+
 // ResourceSelectorPriority tells the priority between the specific resource and the selector.
 func ResourceSelectorPriority(resource *unstructured.Unstructured, rs policyv1alpha1.ResourceSelector) ImplicitPriority {
 	if resource.GetAPIVersion() != rs.APIVersion ||
@@ -59,38 +176,12 @@ func ResourceSelectorPriority(resource *unstructured.Unstructured, rs policyv1al
 		return PriorityMisMatch
 	}
 
-	// match rules:
-	// case ResourceSelector.name   ResourceSelector.labelSelector   Rule
-	// 1    not-empty               not-empty                        match name only and ignore selector
-	// 2    not-empty               empty                            match name only
-	// 3    empty                   not-empty                        match selector only
-	// 4    empty                   empty                            match all
-
-	// case 1, 2: name not empty, don't need to consult selector.
-	if len(rs.Name) > 0 {
-		if rs.Name == resource.GetName() {
-			return PriorityMatchName
-		}
-		return PriorityMisMatch
-	}
-
-	// case 4: short path, both name and selector empty, matches all
-	if rs.LabelSelector == nil {
-		return PriorityMatchAll
-	}
-
-	// case 3: matches with selector
-	var s labels.Selector
-	var err error
-	if s, err = metav1.LabelSelectorAsSelector(rs.LabelSelector); err != nil {
+	compiled, err := CompileResourceSelector(rs)
+	if err != nil {
 		// should not happen because all resource selector should be fully validated by webhook.
 		return PriorityMisMatch
 	}
-
-	if s.Matches(labels.Set(resource.GetLabels())) {
-		return PriorityMatchLabelSelector
-	}
-	return PriorityMisMatch
+	return compiled.Priority(resource.GetName(), resource.GetLabels())
 }
 
 // ClusterMatches tells if specific cluster matches the affinity.
