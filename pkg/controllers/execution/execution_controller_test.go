@@ -949,3 +949,22 @@ func TestExecutionController_PreserveOnDeletionCleansUpWhenClusterUnreadyButNotR
 		Get(context.Background(), podName, metav1.GetOptions{})
 	assert.NoError(t, err, "preserved pod should still exist")
 }
+
+// Works that delete their resources still have to wait for an unready cluster that
+// is not being unjoined, otherwise the member objects would be left behind.
+func TestExecutionController_DeletionWaitsForUnreadyCluster(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+	})
+	c := newController(work, record.NewFakeRecorder(10))
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+
+	assert.ErrorContains(t, c.handleWorkDelete(context.Background(), work, cluster), "not ready")
+
+	_, err := c.InformerManager.GetSingleClusterManager(clusterName).GetClient().
+		Resource(corev1.SchemeGroupVersion.WithResource("pods")).Namespace(podNamespace).
+		Get(context.Background(), podName, metav1.GetOptions{})
+	assert.NoError(t, err, "pod should not be deleted while the cluster is unready")
+}
