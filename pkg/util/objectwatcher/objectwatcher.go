@@ -213,7 +213,24 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 		return err
 	}
 
+	dynamicClusterClient, err := o.ClusterClientSetFunc(clusterName, o.KubeClientSet, o.ClusterClientOption)
+	if err != nil {
+		klog.Errorf("Failed to build dynamic cluster client for cluster %s, err: %v.", clusterName, err)
+		return err
+	}
+
+	gvr, err := restmapper.GetGroupVersionResource(o.RESTMapper, desireObj.GroupVersionKind())
+	if err != nil {
+		klog.Errorf("Failed to delete the resource(kind=%s, %s/%s) in the cluster %s as mapping GVK to GVR failed: %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
+		return err
+	}
+
 	clusterObj, err := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
+	if apierrors.IsNotFound(err) {
+		// The cache may lag behind the member cluster. Check the member cluster directly before
+		// concluding that the resource is gone, as nothing would clean it up afterwards.
+		clusterObj, err = dynamicClusterClient.DynamicClientSet.Resource(gvr).Namespace(desireObj.GetNamespace()).Get(ctx, desireObj.GetName(), metav1.GetOptions{})
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -226,18 +243,6 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 	if !o.isManagedResource(clusterObj) {
 		klog.Infof("Abort deleting the resource(kind=%s, %s/%s) which exists in the member cluster %s but is not managed by Karmada.", clusterObj.GetKind(), clusterObj.GetNamespace(), clusterObj.GetName(), clusterName)
 		return nil
-	}
-
-	dynamicClusterClient, err := o.ClusterClientSetFunc(clusterName, o.KubeClientSet, o.ClusterClientOption)
-	if err != nil {
-		klog.Errorf("Failed to build dynamic cluster client for cluster %s, err: %v.", clusterName, err)
-		return err
-	}
-
-	gvr, err := restmapper.GetGroupVersionResource(o.RESTMapper, desireObj.GroupVersionKind())
-	if err != nil {
-		klog.Errorf("Failed to delete the resource(kind=%s, %s/%s) in the cluster %s as mapping GVK to GVR failed: %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
-		return err
 	}
 
 	// Set deletion strategy to background explicitly even though it's the default strategy for most of the resources.
