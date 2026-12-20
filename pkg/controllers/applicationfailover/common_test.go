@@ -23,13 +23,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
+	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/features"
+	"github.com/karmada-io/karmada/pkg/resourceinterpreter"
 )
 
 func TestTimeStampProcess(t *testing.T) {
@@ -420,4 +423,12 @@ func Test_buildTaskOptions(t *testing.T) {
 			assert.Equalf(t, tt.want, *gotTaskOptions, "buildTaskOptions(%v, %v, %v, %v, %v)", tt.args.failoverBehavior, tt.args.aggregatedStatus, tt.args.cluster, tt.args.producer, tt.args.clustersBeforeFailover)
 		})
 	}
+}
+
+type fakeHealthInterpreter struct {
+	resourceinterpreter.ResourceInterpreter
+}
+
+func (f *fakeHealthInterpreter) HookEnabled(_ schema.GroupVersionKind, operationType configv1alpha1.InterpreterOperation) bool {
+	return operationType == configv1alpha1.InterpreterOperationInterpretHealth
 }
