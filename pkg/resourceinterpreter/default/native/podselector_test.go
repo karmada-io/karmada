@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
@@ -47,6 +48,65 @@ func Test_deployPodSelector(t *testing.T) {
 	got, err := deployPodSelector(unstructuredObject)
 	assert.NoError(t, err)
 	assert.Equal(t, selector, got)
+}
+
+func Test_jobPodSelector(t *testing.T) {
+	// The API server of the control plane generates this selector from the UID of the Job.
+	generatedSelector := &metav1.LabelSelector{MatchLabels: map[string]string{batchv1.ControllerUidLabel: "control-plane-uid"}}
+	jobNameSelector := &metav1.LabelSelector{MatchLabels: map[string]string{batchv1.JobNameLabel: "pi"}}
+	manualSelector := &metav1.LabelSelector{
+		MatchLabels: map[string]string{"app": "pi"},
+		MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "tier", Operator: metav1.LabelSelectorOpIn, Values: []string{"batch"}},
+		},
+	}
+
+	tests := []struct {
+		name string
+		spec batchv1.JobSpec
+		want *metav1.LabelSelector
+	}{
+		{
+			name: "generated selector is replaced by the job name",
+			spec: batchv1.JobSpec{Selector: generatedSelector},
+			want: jobNameSelector,
+		},
+		{
+			name: "manualSelector is false",
+			spec: batchv1.JobSpec{ManualSelector: new(false), Selector: generatedSelector},
+			want: jobNameSelector,
+		},
+		{
+			name: "selector is not generated yet",
+			want: jobNameSelector,
+		},
+		{
+			name: "manual selector is kept",
+			spec: batchv1.JobSpec{ManualSelector: new(true), Selector: manualSelector},
+			want: manualSelector,
+		},
+		{
+			name: "manual selector is missing",
+			spec: batchv1.JobSpec{ManualSelector: new(true)},
+		},
+	}
+
+	interpreter := NewDefaultInterpreter()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job, err := helper.ToUnstructured(&batchv1.Job{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "pi"},
+				Spec:       tt.spec,
+			})
+			assert.NoError(t, err)
+
+			assert.True(t, interpreter.HookEnabled(job.GroupVersionKind(), configv1alpha1.InterpreterOperationInterpretPodSelector))
+			got, err := interpreter.GetPodSelector(job)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestDefaultInterpreter_GetPodSelector(t *testing.T) {

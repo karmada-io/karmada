@@ -18,10 +18,12 @@ package native
 
 import (
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 
 	"github.com/karmada-io/karmada/pkg/util"
 	"github.com/karmada-io/karmada/pkg/util/helper"
@@ -33,6 +35,7 @@ type podSelectorInterpreter func(object *unstructured.Unstructured) (*metav1.Lab
 func getAllDefaultPodSelectorInterpreter() map[schema.GroupVersionKind]podSelectorInterpreter {
 	s := make(map[schema.GroupVersionKind]podSelectorInterpreter)
 	s[appsv1.SchemeGroupVersion.WithKind(util.DeploymentKind)] = deployPodSelector
+	s[batchv1.SchemeGroupVersion.WithKind(util.JobKind)] = jobPodSelector
 	return s
 }
 
@@ -44,4 +47,20 @@ func deployPodSelector(object *unstructured.Unstructured) (*metav1.LabelSelector
 	}
 
 	return deploy.Spec.Selector.DeepCopy(), nil
+}
+
+func jobPodSelector(object *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	job := &batchv1.Job{}
+	if err := helper.ConvertToTypedObject(object, job); err != nil {
+		klog.Errorf("Failed to convert object(%s), err %v", object.GroupVersionKind().String(), err)
+		return nil, err
+	}
+
+	if ptr.Deref(job.Spec.ManualSelector, false) {
+		return job.Spec.Selector.DeepCopy(), nil
+	}
+
+	// The generated selector matches the UID of the Job, which differs in each member cluster.
+	// The Job name is the same in all of them, and Kubernetes adds it to the Pods as a label.
+	return &metav1.LabelSelector{MatchLabels: map[string]string{batchv1.JobNameLabel: job.Name}}, nil
 }
