@@ -30,7 +30,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
 
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
@@ -76,7 +78,8 @@ var _ = ginkgo.Describe("[ScheduleMultiTemplate] schedule multi template resourc
 		}))
 	}
 
-	ginkgo.Context("FlinkDeployment scheduling", func() {
+	// These specs share a cluster-scoped CRD and its propagation policy.
+	ginkgo.Context("FlinkDeployment scheduling", ginkgo.Serial, func() {
 		var (
 			flinkDeploymentCRD       apiextensionsv1.CustomResourceDefinition
 			flinkDeploymentNamespace string
@@ -237,6 +240,162 @@ var _ = ginkgo.Describe("[ScheduleMultiTemplate] schedule multi template resourc
 						Get(context.Background(), flinkDeploymentName, metav1.GetOptions{})
 					g.Expect(err).ShouldNot(gomega.HaveOccurred(), "FlinkDeployment should be present on cluster %s", targetClusterName)
 				}, framework.PollTimeout, framework.PollInterval).Should(gomega.Succeed())
+			})
+		})
+
+		ginkgo.It("moves a FlinkDeployment when its current cluster cannot fit the scale-up", func(ctx context.Context) {
+			source := framework.ClusterNames()[0]
+			destination := framework.ClusterNames()[1]
+			namespace := fmt.Sprintf("flink-scale-%s", rand.String(RandomStrLength))
+			gomega.Expect(setupTestNamespace(namespace, kubeClient)).To(gomega.Succeed())
+			ginkgo.DeferCleanup(framework.RemoveNamespace, kubeClient, namespace)
+			framework.WaitNamespacePresentOnClusters([]string{source, destination}, namespace)
+
+			ginkgo.By("limiting CPU quota on the preferred cluster", func() {
+				// The initial set needs 150m (50m + 100m).
+				sourceClient := framework.GetClusterClient(source)
+				gomega.Expect(sourceClient).NotTo(gomega.BeNil())
+				cpuLimit := resource.MustParse("150m")
+				quota := &corev1.ResourceQuota{
+					ObjectMeta: metav1.ObjectMeta{Name: "flink-scale-up", Namespace: namespace},
+					Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceRequestsCPU: cpuLimit}},
+				}
+				framework.CreateResourceQuota(sourceClient, quota)
+				ginkgo.DeferCleanup(framework.RemoveResourceQuota, sourceClient, namespace, quota.Name)
+				gomega.Eventually(func(g gomega.Gomega) {
+					observed, err := sourceClient.CoreV1().ResourceQuotas(namespace).Get(ctx, quota.Name, metav1.GetOptions{})
+					g.Expect(err).NotTo(gomega.HaveOccurred())
+					g.Expect(observed.Status.Hard).To(gomega.HaveKey(corev1.ResourceRequestsCPU))
+					g.Expect(observed.Status.Used).To(gomega.HaveKey(corev1.ResourceRequestsCPU))
+				}, framework.PollTimeout, framework.PollInterval).Should(gomega.Succeed())
+			})
+
+			var obj *unstructured.Unstructured
+			var gvr schema.GroupVersionResource
+			var workloads dynamic.ResourceInterface
+			var waitForAssignment func(cluster string, taskManagers int32)
+
+			ginkgo.By("scheduling the initial workload on the preferred cluster", func() {
+				obj = &unstructured.Unstructured{}
+				gomega.Expect(yaml.Unmarshal([]byte(flinkDeploymentCRYAML), obj)).To(gomega.Succeed())
+				obj.SetNamespace(namespace)
+				obj.SetName("flink-scale-up")
+				gvr = obj.GroupVersionKind().GroupVersion().WithResource("flinkdeployments")
+				workloads = dynamicClient.Resource(gvr).Namespace(namespace)
+
+				policy := testhelper.NewPropagationPolicy(namespace, obj.GetName(), []policyv1alpha1.ResourceSelector{{
+					APIVersion: obj.GetAPIVersion(),
+					Kind:       obj.GetKind(),
+					Name:       obj.GetName(),
+				}}, policyv1alpha1.Placement{
+					ClusterAffinities: []policyv1alpha1.ClusterAffinityTerm{
+						{AffinityName: "preferred", ClusterAffinity: policyv1alpha1.ClusterAffinity{ClusterNames: []string{source}}},
+						{AffinityName: "fallback", ClusterAffinity: policyv1alpha1.ClusterAffinity{ClusterNames: []string{destination}}},
+					},
+					SpreadConstraints: []policyv1alpha1.SpreadConstraint{{
+						SpreadByField: policyv1alpha1.SpreadByFieldCluster,
+						MinGroups:     1,
+						MaxGroups:     1,
+					}},
+					ReplicaScheduling: &policyv1alpha1.ReplicaSchedulingStrategy{
+						ReplicaSchedulingType:     policyv1alpha1.ReplicaSchedulingTypeDivided,
+						ReplicaDivisionPreference: policyv1alpha1.ReplicaDivisionPreferenceAggregated,
+					},
+				})
+				framework.CreatePropagationPolicy(karmadaClient, policy)
+				ginkgo.DeferCleanup(framework.RemovePropagationPolicy, karmadaClient, namespace, policy.Name)
+				_, err := workloads.Create(ctx, obj, metav1.CreateOptions{})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
+				ginkgo.DeferCleanup(workloads.Delete, obj.GetName(), metav1.DeleteOptions{})
+
+				bindings := karmadaClient.WorkV1alpha2().ResourceBindings(namespace)
+				bindingName := names.GenerateBindingName(obj.GetKind(), obj.GetName())
+				waitForAssignment = func(cluster string, taskManagers int32) {
+					gomega.Eventually(func(g gomega.Gomega) {
+						binding, err := bindings.Get(ctx, bindingName, metav1.GetOptions{})
+						g.Expect(err).NotTo(gomega.HaveOccurred())
+						g.Expect(meta.IsStatusConditionTrue(binding.Status.Conditions, workv1alpha2.Scheduled)).To(gomega.BeTrue())
+						g.Expect(binding.Spec.Clusters).To(gomega.Equal([]workv1alpha2.TargetCluster{{
+							Name: cluster,
+							Components: []workv1alpha2.TargetComponent{
+								{Name: "jobmanager", Replicas: 1},
+								{Name: "taskmanager", Replicas: taskManagers},
+							},
+						}}))
+					}, framework.PollTimeout, framework.PollInterval).Should(gomega.Succeed())
+				}
+				waitForAssignment(source, 1)
+			})
+
+			ginkgo.By("scaling up to three TaskManagers and waiting for propagation to the fallback cluster", func() {
+				_, err := workloads.Patch(ctx, obj.GetName(), types.MergePatchType,
+					[]byte(`{"spec":{"taskManager":{"replicas":3}}}`), metav1.PatchOptions{})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
+				waitForAssignment(destination, 3)
+			})
+		})
+
+		ginkgo.It("keeps a FlinkDeployment on its assigned cluster after scaling down", func(ctx context.Context) {
+			obj := &unstructured.Unstructured{}
+			gomega.Expect(yaml.Unmarshal([]byte(flinkDeploymentCRYAML), obj)).To(gomega.Succeed())
+			obj.SetNamespace(testNamespace)
+			obj.SetName(fmt.Sprintf("flink-scale-down-%s", rand.String(RandomStrLength)))
+			gomega.Expect(unstructured.SetNestedField(obj.Object, int64(3), "spec", "taskManager", "replicas")).To(gomega.Succeed())
+
+			gvr := obj.GroupVersionKind().GroupVersion().WithResource("flinkdeployments")
+			workloads := dynamicClient.Resource(gvr).Namespace(testNamespace)
+			bindings := karmadaClient.WorkV1alpha2().ResourceBindings(testNamespace)
+			bindingName := names.GenerateBindingName(obj.GetKind(), obj.GetName())
+			var assignedCluster string
+			waitForAssignment := func(taskManagers int32) {
+				gomega.Eventually(func(g gomega.Gomega) {
+					binding, err := bindings.Get(ctx, bindingName, metav1.GetOptions{})
+					g.Expect(err).NotTo(gomega.HaveOccurred())
+					g.Expect(meta.IsStatusConditionTrue(binding.Status.Conditions, workv1alpha2.Scheduled)).To(gomega.BeTrue())
+					g.Expect(binding.Spec.Clusters).To(gomega.HaveLen(1))
+					assignment := binding.Spec.Clusters[0]
+					g.Expect(assignment.Components).To(gomega.ConsistOf(
+						workv1alpha2.TargetComponent{Name: "jobmanager", Replicas: 1},
+						workv1alpha2.TargetComponent{Name: "taskmanager", Replicas: taskManagers},
+					))
+					if assignedCluster == "" {
+						assignedCluster = assignment.Name
+					} else {
+						g.Expect(assignment.Name).To(gomega.Equal(assignedCluster))
+					}
+				}, framework.PollTimeout, framework.PollInterval).Should(gomega.Succeed())
+			}
+
+			ginkgo.By("scheduling a FlinkDeployment with three TaskManagers", func() {
+				policy := testhelper.NewPropagationPolicy(testNamespace, obj.GetName(), []policyv1alpha1.ResourceSelector{{
+					APIVersion: obj.GetAPIVersion(),
+					Kind:       obj.GetKind(),
+					Name:       obj.GetName(),
+				}}, policyv1alpha1.Placement{
+					ClusterAffinity: &policyv1alpha1.ClusterAffinity{ClusterNames: framework.ClusterNames()},
+					SpreadConstraints: []policyv1alpha1.SpreadConstraint{{
+						SpreadByField: policyv1alpha1.SpreadByFieldCluster,
+						MinGroups:     1,
+						MaxGroups:     1,
+					}},
+					ReplicaScheduling: &policyv1alpha1.ReplicaSchedulingStrategy{
+						ReplicaSchedulingType:     policyv1alpha1.ReplicaSchedulingTypeDivided,
+						ReplicaDivisionPreference: policyv1alpha1.ReplicaDivisionPreferenceAggregated,
+					},
+				})
+				framework.CreatePropagationPolicy(karmadaClient, policy)
+				ginkgo.DeferCleanup(framework.RemovePropagationPolicy, karmadaClient, policy.Namespace, policy.Name)
+				_, err := workloads.Create(ctx, obj, metav1.CreateOptions{})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
+				ginkgo.DeferCleanup(workloads.Delete, obj.GetName(), metav1.DeleteOptions{})
+				waitForAssignment(3)
+			})
+
+			ginkgo.By("scaling down to one TaskManager without changing the assigned cluster", func() {
+				_, err := workloads.Patch(ctx, obj.GetName(), types.MergePatchType,
+					[]byte(`{"spec":{"taskManager":{"replicas":1}}}`), metav1.PatchOptions{})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
+				waitForAssignment(1)
 			})
 		})
 	})

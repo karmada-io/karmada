@@ -40,29 +40,34 @@ var File_service_proto protoreflect.FileDescriptor
 
 const file_service_proto_rawDesc = "" +
 	"\n" +
-	"\rservice.proto\x123github.com.karmada_io.karmada.pkg.estimator.service\x1a pkg/estimator/pb/estimator.proto2\xc2\x04\n" +
+	"\rservice.proto\x123github.com.karmada_io.karmada.pkg.estimator.service\x1a pkg/estimator/pb/estimator.proto2\xe3\x05\n" +
 	"\tEstimator\x12\xb3\x01\n" +
 	"\x14MaxAvailableReplicas\x12K.github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasRequest\x1aL.github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasResponse\"\x00\x12\xc2\x01\n" +
 	"\x19MaxAvailableComponentSets\x12P.github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsRequest\x1aQ.github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsResponse\"\x00\x12\xb9\x01\n" +
-	"\x18GetUnschedulableReplicas\x12L.github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest\x1aM.github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse\"\x00B5Z3github.com/karmada-io/karmada/pkg/estimator/service"
+	"\x18GetUnschedulableReplicas\x12L.github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest\x1aM.github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse\"\x00\x12\x9e\x01\n" +
+	"\rSelectVictims\x12D.github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest\x1aE.github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsResponse\"\x00B5Z3github.com/karmada-io/karmada/pkg/estimator/service"
 
 var file_service_proto_goTypes = []any{
 	(*pb.MaxAvailableReplicasRequest)(nil),       // 0: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasRequest
 	(*pb.MaxAvailableComponentSetsRequest)(nil),  // 1: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsRequest
 	(*pb.UnschedulableReplicasRequest)(nil),      // 2: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest
-	(*pb.MaxAvailableReplicasResponse)(nil),      // 3: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasResponse
-	(*pb.MaxAvailableComponentSetsResponse)(nil), // 4: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsResponse
-	(*pb.UnschedulableReplicasResponse)(nil),     // 5: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse
+	(*pb.SelectVictimsRequest)(nil),              // 3: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest
+	(*pb.MaxAvailableReplicasResponse)(nil),      // 4: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasResponse
+	(*pb.MaxAvailableComponentSetsResponse)(nil), // 5: github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsResponse
+	(*pb.UnschedulableReplicasResponse)(nil),     // 6: github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse
+	(*pb.SelectVictimsResponse)(nil),             // 7: github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsResponse
 }
 var file_service_proto_depIdxs = []int32{
 	0, // 0: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableReplicas:input_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasRequest
 	1, // 1: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableComponentSets:input_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsRequest
 	2, // 2: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.GetUnschedulableReplicas:input_type -> github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasRequest
-	3, // 3: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableReplicas:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasResponse
-	4, // 4: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableComponentSets:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsResponse
-	5, // 5: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.GetUnschedulableReplicas:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse
-	3, // [3:6] is the sub-list for method output_type
-	0, // [0:3] is the sub-list for method input_type
+	3, // 3: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.SelectVictims:input_type -> github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsRequest
+	4, // 4: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableReplicas:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableReplicasResponse
+	5, // 5: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.MaxAvailableComponentSets:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.MaxAvailableComponentSetsResponse
+	6, // 6: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.GetUnschedulableReplicas:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.UnschedulableReplicasResponse
+	7, // 7: github.com.karmada_io.karmada.pkg.estimator.service.Estimator.SelectVictims:output_type -> github.com.karmada_io.karmada.pkg.estimator.pb.SelectVictimsResponse
+	4, // [4:8] is the sub-list for method output_type
+	0, // [0:4] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name

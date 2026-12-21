@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1491,6 +1492,10 @@ func (m *mockResourceInterpreter) GetComponents(_ *unstructured.Unstructured) ([
 	return nil, nil
 }
 
+func (m *mockResourceInterpreter) GetPodSelector(_ *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	return nil, nil
+}
+
 func (m *mockResourceInterpreter) Start(_ context.Context) error {
 	return nil
 }
@@ -1525,4 +1530,131 @@ func (m *mockResourceInterpreter) ReflectStatus(_ *unstructured.Unstructured) (*
 
 func (m *mockResourceInterpreter) InterpretHealth(_ *unstructured.Unstructured) (bool, error) {
 	return true, nil
+}
+
+// podSelectorMockInterpreter is a mock covering the replica and pod selector hooks.
+type podSelectorMockInterpreter struct {
+	mockResourceInterpreter
+	enabledOperations []configv1alpha1.InterpreterOperation
+	selector          *metav1.LabelSelector
+	selectorErr       error
+}
+
+func (m *podSelectorMockInterpreter) HookEnabled(_ schema.GroupVersionKind, op configv1alpha1.InterpreterOperation) bool {
+	return slices.Contains(m.enabledOperations, op)
+}
+
+func (m *podSelectorMockInterpreter) GetReplicas(_ *unstructured.Unstructured) (int32, *workv1alpha2.ReplicaRequirements, error) {
+	return 3, nil, nil
+}
+
+func (m *podSelectorMockInterpreter) GetComponents(_ *unstructured.Unstructured) ([]workv1alpha2.Component, error) {
+	return []workv1alpha2.Component{{Name: "jobmanager", Replicas: 1}, {Name: "taskmanager", Replicas: 2}}, nil
+}
+
+func (m *podSelectorMockInterpreter) GetPodSelector(_ *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	return m.selector, m.selectorErr
+}
+
+func TestApplyReplicaInterpretation_PodSelector(t *testing.T) {
+	originalFeatureGate := features.FeatureGate.DeepCopy()
+	t.Cleanup(func() {
+		features.FeatureGate = originalFeatureGate
+	})
+
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+	replicaAndSelector := []configv1alpha1.InterpreterOperation{
+		configv1alpha1.InterpreterOperationInterpretReplica,
+		configv1alpha1.InterpreterOperationInterpretPodSelector,
+	}
+
+	tests := []struct {
+		name              string
+		preemptionEnabled bool
+		componentsEnabled bool
+		interpreter       *podSelectorMockInterpreter
+		wantSelector      *metav1.LabelSelector
+	}{
+		{
+			name:              "preemption disabled: selector is not populated",
+			preemptionEnabled: false,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: selector},
+			wantSelector:      nil,
+		},
+		{
+			name:              "preemption enabled: selector is populated",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: selector},
+			wantSelector:      selector,
+		},
+		{
+			name:              "pod selector hook not enabled",
+			preemptionEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: []configv1alpha1.InterpreterOperation{configv1alpha1.InterpreterOperationInterpretReplica},
+				selector:          selector,
+			},
+			wantSelector: nil,
+		},
+		{
+			name:              "interpreter error is not fatal",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selectorErr: fmt.Errorf("boom")},
+			wantSelector:      nil,
+		},
+		{
+			name:              "empty selector is not stored",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: &metav1.LabelSelector{}},
+			wantSelector:      nil,
+		},
+		{
+			name:              "invalid selector is not stored",
+			preemptionEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: replicaAndSelector,
+				selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "app", Operator: "Unknown", Values: []string{"nginx"}},
+				}},
+			},
+			wantSelector: nil,
+		},
+		{
+			name:              "workload interpreted by components does not get a binding-level selector",
+			preemptionEnabled: true,
+			componentsEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: append([]configv1alpha1.InterpreterOperation{configv1alpha1.InterpreterOperationInterpretComponent}, replicaAndSelector...),
+				selector:          selector,
+			},
+			wantSelector: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := features.FeatureGate.Set(fmt.Sprintf("%s=%t,%s=%t,%s=%t",
+				features.PriorityBasedScheduling, tt.preemptionEnabled,
+				features.PriorityBasedPreemptiveScheduling, tt.preemptionEnabled,
+				features.MultiplePodTemplatesScheduling, tt.componentsEnabled)); err != nil {
+				t.Fatalf("failed to set feature gate: %v", err)
+			}
+
+			detector := &ResourceDetector{
+				EventRecorder:       record.NewFakeRecorder(10),
+				ResourceInterpreter: tt.interpreter,
+			}
+			object := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "apps/v1",
+					"kind":       "Deployment",
+					"metadata":   map[string]any{"name": "nginx", "namespace": "default"},
+				},
+			}
+
+			spec := workv1alpha2.ResourceBindingSpec{}
+			assert.NoError(t, detector.applyReplicaInterpretation(object, &spec))
+			assert.Equal(t, tt.wantSelector, spec.PodSelector)
+		})
+	}
 }

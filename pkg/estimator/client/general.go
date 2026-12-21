@@ -154,10 +154,39 @@ func deductAssumedWorkloadsFromSummary(resourceSummary *clusterv1alpha1.Resource
 func (ge *GeneralEstimator) MaxAvailableComponentSets(_ context.Context, req ComponentSetEstimationRequest) ([]ComponentSetEstimationResponse, error) {
 	responses := make([]ComponentSetEstimationResponse, len(req.Clusters))
 	for i, cluster := range req.Clusters {
-		maxComponentSets := ge.maxAvailableComponentSets(cluster, req.Components, req.AssumedWorkloads[cluster.Name])
+		components := getScaleUpComponentDeltas(req.Components, req.ScheduledClusters, cluster.Name)
+		if len(components) == 0 {
+			// If there are no scale-up components, the cluster can accommodate at least one complete component set.
+			responses[i] = ComponentSetEstimationResponse{Name: cluster.Name, Sets: 1}
+			continue
+		}
+		maxComponentSets := ge.maxAvailableComponentSets(cluster, components, req.AssumedWorkloads[cluster.Name])
 		responses[i] = ComponentSetEstimationResponse{Name: cluster.Name, Sets: maxComponentSets}
 	}
 	return responses, nil
+}
+
+// getScaleUpComponentDeltas returns new or increased components relative to the
+// sole scheduled cluster. Without a single scheduled cluster, it returns the full desired set.
+func getScaleUpComponentDeltas(components []workv1alpha2.Component, scheduledClusters []workv1alpha2.TargetCluster, targetCluster string) []workv1alpha2.Component {
+	if len(scheduledClusters) != 1 || targetCluster != scheduledClusters[0].Name {
+		return components
+	}
+	assignedReplicasByName := make(map[string]int32, len(scheduledClusters[0].Components))
+	for _, component := range scheduledClusters[0].Components {
+		assignedReplicasByName[component.Name] = component.Replicas
+	}
+
+	deltaComponents := make([]workv1alpha2.Component, 0)
+	for _, desired := range components {
+		assignedReplicas, wasAssigned := assignedReplicasByName[desired.Name]
+		if wasAssigned && desired.Replicas <= assignedReplicas {
+			continue
+		}
+		desired.Replicas -= assignedReplicas
+		deltaComponents = append(deltaComponents, desired)
+	}
+	return deltaComponents
 }
 
 func (ge *GeneralEstimator) maxAvailableComponentSets(cluster *clusterv1alpha1.Cluster, components []workv1alpha2.Component, assumedWorkloads []AssumedWorkload) int32 {

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func marshalNodeSelector(t *testing.T, ns *corev1.NodeSelector) []byte {
@@ -264,6 +265,67 @@ func TestComponentReplicaRequirements_UnmarshalResourceRequest(t *testing.T) {
 			got, err := tt.req.UnmarshalResourceRequest()
 			if tt.wantErr {
 				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
+func TestVictimCandidate_SetPodSelectorsClears(t *testing.T) {
+	for _, selectors := range [][]metav1.LabelSelector{nil, {}} {
+		candidate := &VictimCandidate{PodSelectorBytes: [][]byte{[]byte("old selector")}}
+		require.NoError(t, candidate.SetPodSelectors(selectors))
+		assert.Nil(t, candidate.PodSelectorBytes)
+	}
+}
+
+func TestVictimCandidate_UnmarshalPodSelectors(t *testing.T) {
+	selector := metav1.LabelSelector{
+		MatchLabels: map[string]string{"app": "example"},
+		MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{"manager", "worker"},
+		}},
+	}
+	data, err := selector.Marshal()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		candidate *VictimCandidate
+		expected  []metav1.LabelSelector
+		wantErr   bool
+	}{
+		{
+			name:      "decodes Kubernetes protobuf selectors in order",
+			candidate: &VictimCandidate{PodSelectorBytes: [][]byte{data, nil}},
+			expected:  []metav1.LabelSelector{selector, {}},
+		},
+		{
+			name: "nil receiver",
+		},
+		{
+			name:      "no selectors",
+			candidate: &VictimCandidate{},
+		},
+		{
+			name:      "empty selector is preserved for caller validation",
+			candidate: &VictimCandidate{PodSelectorBytes: [][]byte{nil}},
+			expected:  []metav1.LabelSelector{{}},
+		},
+		{
+			name:      "malformed selector returns no partial result",
+			candidate: &VictimCandidate{PodSelectorBytes: [][]byte{nil, []byte("invalid")}},
+			wantErr:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.candidate.UnmarshalPodSelectors()
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, got)
 				return
 			}
 			require.NoError(t, err)

@@ -35,6 +35,8 @@ const (
 	EstimatingTypeGetUnschedulableReplicas = "GetUnschedulableReplicas"
 	// EstimatingTypeMaxAvailableComponentSets - label of estimating type
 	EstimatingTypeMaxAvailableComponentSets = "MaxAvailableComponentSets"
+	// EstimatingTypeSelectVictims - label of estimating type
+	EstimatingTypeSelectVictims = "SelectVictims"
 )
 
 const (

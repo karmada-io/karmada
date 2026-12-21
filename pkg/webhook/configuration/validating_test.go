@@ -132,6 +132,19 @@ func TestValidateRuleWithOperations(t *testing.T) {
 				}},
 			expectedError: "apiVersions: Required value",
 		},
+		{
+			name: "registering the InterpretPodSelector operation is supported",
+			ruleWithOperations: &configv1alpha1.RuleWithOperations{
+				Operations: []configv1alpha1.InterpreterOperation{
+					configv1alpha1.InterpreterOperationInterpretPodSelector,
+				},
+				Rule: configv1alpha1.Rule{
+					APIGroups:   []string{"apps"},
+					APIVersions: []string{"v1"},
+					Kinds:       []string{"Deployment"},
+				}},
+			expectedError: "",
+		},
 	}
 
 	for _, test := range tests {

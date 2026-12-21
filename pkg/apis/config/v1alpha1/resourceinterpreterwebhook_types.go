@@ -132,6 +132,13 @@ const (
 	// This operation is only used when the feature gate 'MultiplePodTemplatesScheduling' is enabled.
 	InterpreterOperationInterpretComponent InterpreterOperation = "InterpretComponent"
 
+	// InterpreterOperationInterpretPodSelector indicates that karmada wants to figure out
+	// the label selector that identifies the Pods derived from a specific object.
+	// Only necessary for resource types with a single pod template, that is, those
+	// whose replicas are interpreted by 'InterpretReplica'.
+	// This operation is only used when the feature gate 'PriorityBasedPreemptiveScheduling' is enabled.
+	InterpreterOperationInterpretPodSelector InterpreterOperation = "InterpretPodSelector"
+
 	// InterpreterOperationReviseReplica indicates that karmada request webhook to modify the replica.
 	InterpreterOperationReviseReplica InterpreterOperation = "ReviseReplica"
 

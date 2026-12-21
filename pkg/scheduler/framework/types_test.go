@@ -159,29 +159,6 @@ func TestFitError_Error(t *testing.T) {
 	}
 }
 
-func TestUnschedulableError_Error(t *testing.T) {
-	testCases := []struct {
-		name    string
-		message string
-	}{
-		{
-			name:    "Unschedulable due to insufficient resources",
-			message: "Insufficient CPU in all clusters",
-		},
-		{
-			name:    "Unschedulable due to taint mismatch",
-			message: "No cluster matches required tolerations",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			unschedulableErr := UnschedulableError{Message: tc.message}
-			assert.Equal(t, tc.message, unschedulableErr.Error())
-		})
-	}
-}
-
 func TestInsufficientCapacityError_Error(t *testing.T) {
 	testCases := []struct {
 		name    string

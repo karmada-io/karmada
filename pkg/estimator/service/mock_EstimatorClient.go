@@ -57,13 +57,15 @@ func (_m *MockEstimatorClient) EXPECT() *MockEstimatorClient_Expecter {
 
 // GetUnschedulableReplicas provides a mock function for the type MockEstimatorClient
 func (_mock *MockEstimatorClient) GetUnschedulableReplicas(ctx context.Context, in *pb.UnschedulableReplicasRequest, opts ...grpc.CallOption) (*pb.UnschedulableReplicasResponse, error) {
-	var tmpRet mock.Arguments
-	if len(opts) > 0 {
-		tmpRet = _mock.Called(ctx, in, opts)
-	} else {
-		tmpRet = _mock.Called(ctx, in)
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
 	}
-	ret := tmpRet
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetUnschedulableReplicas")
@@ -114,9 +116,11 @@ func (_c *MockEstimatorClient_GetUnschedulableReplicas_Call) Run(run func(ctx co
 			arg1 = args[1].(*pb.UnschedulableReplicasRequest)
 		}
 		var arg2 []grpc.CallOption
-		var variadicArgs []grpc.CallOption
-		if len(args) > 2 {
-			variadicArgs = args[2].([]grpc.CallOption)
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
 		}
 		arg2 = variadicArgs
 		run(
@@ -140,13 +144,15 @@ func (_c *MockEstimatorClient_GetUnschedulableReplicas_Call) RunAndReturn(run fu
 
 // MaxAvailableComponentSets provides a mock function for the type MockEstimatorClient
 func (_mock *MockEstimatorClient) MaxAvailableComponentSets(ctx context.Context, in *pb.MaxAvailableComponentSetsRequest, opts ...grpc.CallOption) (*pb.MaxAvailableComponentSetsResponse, error) {
-	var tmpRet mock.Arguments
-	if len(opts) > 0 {
-		tmpRet = _mock.Called(ctx, in, opts)
-	} else {
-		tmpRet = _mock.Called(ctx, in)
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
 	}
-	ret := tmpRet
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
 
 	if len(ret) == 0 {
 		panic("no return value specified for MaxAvailableComponentSets")
@@ -197,9 +203,11 @@ func (_c *MockEstimatorClient_MaxAvailableComponentSets_Call) Run(run func(ctx c
 			arg1 = args[1].(*pb.MaxAvailableComponentSetsRequest)
 		}
 		var arg2 []grpc.CallOption
-		var variadicArgs []grpc.CallOption
-		if len(args) > 2 {
-			variadicArgs = args[2].([]grpc.CallOption)
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
 		}
 		arg2 = variadicArgs
 		run(
@@ -223,13 +231,15 @@ func (_c *MockEstimatorClient_MaxAvailableComponentSets_Call) RunAndReturn(run f
 
 // MaxAvailableReplicas provides a mock function for the type MockEstimatorClient
 func (_mock *MockEstimatorClient) MaxAvailableReplicas(ctx context.Context, in *pb.MaxAvailableReplicasRequest, opts ...grpc.CallOption) (*pb.MaxAvailableReplicasResponse, error) {
-	var tmpRet mock.Arguments
-	if len(opts) > 0 {
-		tmpRet = _mock.Called(ctx, in, opts)
-	} else {
-		tmpRet = _mock.Called(ctx, in)
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
 	}
-	ret := tmpRet
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
 
 	if len(ret) == 0 {
 		panic("no return value specified for MaxAvailableReplicas")
@@ -280,9 +290,11 @@ func (_c *MockEstimatorClient_MaxAvailableReplicas_Call) Run(run func(ctx contex
 			arg1 = args[1].(*pb.MaxAvailableReplicasRequest)
 		}
 		var arg2 []grpc.CallOption
-		var variadicArgs []grpc.CallOption
-		if len(args) > 2 {
-			variadicArgs = args[2].([]grpc.CallOption)
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
 		}
 		arg2 = variadicArgs
 		run(
@@ -300,6 +312,93 @@ func (_c *MockEstimatorClient_MaxAvailableReplicas_Call) Return(maxAvailableRepl
 }
 
 func (_c *MockEstimatorClient_MaxAvailableReplicas_Call) RunAndReturn(run func(ctx context.Context, in *pb.MaxAvailableReplicasRequest, opts ...grpc.CallOption) (*pb.MaxAvailableReplicasResponse, error)) *MockEstimatorClient_MaxAvailableReplicas_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SelectVictims provides a mock function for the type MockEstimatorClient
+func (_mock *MockEstimatorClient) SelectVictims(ctx context.Context, in *pb.SelectVictimsRequest, opts ...grpc.CallOption) (*pb.SelectVictimsResponse, error) {
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SelectVictims")
+	}
+
+	var r0 *pb.SelectVictimsResponse
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *pb.SelectVictimsRequest, ...grpc.CallOption) (*pb.SelectVictimsResponse, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *pb.SelectVictimsRequest, ...grpc.CallOption) *pb.SelectVictimsResponse); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*pb.SelectVictimsResponse)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *pb.SelectVictimsRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockEstimatorClient_SelectVictims_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SelectVictims'
+type MockEstimatorClient_SelectVictims_Call struct {
+	*mock.Call
+}
+
+// SelectVictims is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *pb.SelectVictimsRequest
+//   - opts ...grpc.CallOption
+func (_e *MockEstimatorClient_Expecter) SelectVictims(ctx interface{}, in interface{}, opts ...interface{}) *MockEstimatorClient_SelectVictims_Call {
+	return &MockEstimatorClient_SelectVictims_Call{Call: _e.mock.On("SelectVictims",
+		append([]interface{}{ctx, in}, opts...)...)}
+}
+
+func (_c *MockEstimatorClient_SelectVictims_Call) Run(run func(ctx context.Context, in *pb.SelectVictimsRequest, opts ...grpc.CallOption)) *MockEstimatorClient_SelectVictims_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *pb.SelectVictimsRequest
+		if args[1] != nil {
+			arg1 = args[1].(*pb.SelectVictimsRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *MockEstimatorClient_SelectVictims_Call) Return(selectVictimsResponse *pb.SelectVictimsResponse, err error) *MockEstimatorClient_SelectVictims_Call {
+	_c.Call.Return(selectVictimsResponse, err)
+	return _c
+}
+
+func (_c *MockEstimatorClient_SelectVictims_Call) RunAndReturn(run func(ctx context.Context, in *pb.SelectVictimsRequest, opts ...grpc.CallOption) (*pb.SelectVictimsResponse, error)) *MockEstimatorClient_SelectVictims_Call {
 	_c.Call.Return(run)
 	return _c
 }
