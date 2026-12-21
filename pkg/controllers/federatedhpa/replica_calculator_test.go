@@ -892,6 +892,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 
 	testCases := []struct {
 		name               string
+		currentReplicas    int32
 		statusReplicas     int32
 		targetAverageUsage int64
 		metricName         string
@@ -907,6 +908,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 	}{
 		{
 			name:               "Scale up based on per-pod object metrics",
+			currentReplicas:    2,
 			statusReplicas:     2,
 			targetAverageUsage: 10,
 			metricName:         "requests_per_pod",
@@ -922,6 +924,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 		},
 		{
 			name:               "Scale down based on per-pod object metrics",
+			currentReplicas:    4,
 			statusReplicas:     4,
 			targetAverageUsage: 20,
 			metricName:         "requests_per_pod",
@@ -937,6 +940,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 		},
 		{
 			name:               "No change due to tolerance",
+			currentReplicas:    3,
 			statusReplicas:     3,
 			targetAverageUsage: 10,
 			metricName:         "requests_per_pod",
@@ -952,6 +956,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 		},
 		{
 			name:               "Scale with calibration",
+			currentReplicas:    4,
 			statusReplicas:     2,
 			targetAverageUsage: 10,
 			metricName:         "requests_per_pod",
@@ -967,24 +972,45 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 			expectError:      false,
 		},
 		{
+			// The template has 3 replicas, duplicated to two member clusters,
+			// so 6 replicas are running and calibration is 6/3=2.
 			name:               "No change due to tolerance with calibration",
-			statusReplicas:     3,
+			currentReplicas:    3,
+			statusReplicas:     6,
 			targetAverageUsage: 10,
 			metricName:         "requests_per_pod",
 			namespace:          defaultNamespace,
 			objectRef:          defaultObjectRef,
 			metricSelector:     labels.Everything(),
-			objectMetric:       32, // usageRatio 32/(10*3)=1.067, within 10% tolerance
-			calibration:        0.5,
+			objectMetric:       60, // usageRatio 60/(10*6)=1.0, within tolerance
+			calibration:        2,
 			tolerance:          defaultTolerance,
-			// Within tolerance means no scaling, so the current replicas are kept as-is,
-			// calibration must not change them.
+			// Within tolerance the template replicas are kept, not the replicas running in member clusters.
 			expectedReplicas: 3,
-			expectedUsage:    11,
+			expectedUsage:    10,
 			expectError:      false,
 		},
 		{
+			// Same setup, but the usage doubles: 120/10 = 12 pods are needed across
+			// member clusters, which is 12/2 = 6 template replicas.
+			name:               "Scale up with calibration across duplicated clusters",
+			currentReplicas:    3,
+			statusReplicas:     6,
+			targetAverageUsage: 10,
+			metricName:         "requests_per_pod",
+			namespace:          defaultNamespace,
+			objectRef:          defaultObjectRef,
+			metricSelector:     labels.Everything(),
+			objectMetric:       120,
+			calibration:        2,
+			tolerance:          defaultTolerance,
+			expectedReplicas:   6,
+			expectedUsage:      20,
+			expectError:        false,
+		},
+		{
 			name:               "Error getting metric",
+			currentReplicas:    2,
 			statusReplicas:     2,
 			targetAverageUsage: 10,
 			metricName:         "requests_per_pod",
@@ -1017,6 +1043,7 @@ func TestGetObjectPerPodMetricReplicas(t *testing.T) {
 			}
 
 			replicas, usage, timestamp, err := calculator.GetObjectPerPodMetricReplicas(
+				tc.currentReplicas,
 				tc.statusReplicas,
 				tc.targetAverageUsage,
 				tc.metricName,
