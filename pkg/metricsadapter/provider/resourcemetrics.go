@@ -556,7 +556,8 @@ func (n *NodeLister) List(selector labels.Selector) (ret []*corev1.Node, err err
 			return nil, err
 		}
 		for index := range nodes {
-			nodeTyped := nodes[index]
+			// The node is shared with the informer cache and other requests, never modify it in place.
+			nodeTyped := nodes[index].DeepCopy()
 			if nodeTyped.Annotations == nil {
 				nodeTyped.Annotations = map[string]string{}
 			}
@@ -603,10 +604,8 @@ func (n *NodeLister) Get(name string) (*corev1.Node, error) {
 			return nil, errors.NewConflict(NodesGVR.GroupResource(), name, err)
 		}
 
-		nodeTyped = node
-		if nodeTyped.Annotations == nil {
-			nodeTyped.Annotations = map[string]string{}
-		}
+		// The node is shared with the informer cache and other requests, never modify it in place.
+		nodeTyped = node.DeepCopy()
 		// If user sets this annotation, we need to remove it to avoid parsing wrong next.
 		delete(nodeTyped.Annotations, labelSelectorAnnotationInternal)
 	}
