@@ -1081,3 +1081,31 @@ end`,
 		})
 	}
 }
+
+func TestRunScriptDoesNotShareGlobals(t *testing.T) {
+	// A pool of one makes every script run in the same Lua state.
+	vm := New(false, 1)
+
+	_, err := vm.RunScript(`
+type = ''
+_G.tostring = nil
+function Leak() return 1 end
+`, "Leak", 1)
+	if err != nil {
+		t.Fatalf("failed to run the first script: %v", err)
+	}
+
+	rets, err := vm.RunScript(`
+function Check() return type(tostring(1)) end
+`, "Check", 1)
+	if err != nil {
+		t.Fatalf("globals of the first script reached the second one: %v", err)
+	}
+	if rets[0].String() != "string" {
+		t.Errorf("Check() = %q, want %q", rets[0].String(), "string")
+	}
+
+	if _, err = vm.RunScript(``, "Leak", 1); err == nil {
+		t.Errorf("function defined by an earlier script is still callable")
+	}
+}
