@@ -116,7 +116,8 @@ func getConditionByError(err error) (metav1.Condition, bool) {
 	}
 
 	var insufficientCapacityErr *framework.InsufficientCapacityError
-	if errors.As(err, &insufficientCapacityErr) {
+	var preemptingErr *framework.PreemptingError
+	if errors.As(err, &insufficientCapacityErr) || errors.As(err, &preemptingErr) {
 		return util.NewCondition(workv1alpha2.Scheduled, workv1alpha2.BindingReasonUnschedulable, err.Error(), metav1.ConditionFalse), false
 	}
 

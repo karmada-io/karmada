@@ -17,23 +17,33 @@ limitations under the License.
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/component-base/featuregate"
 	testingclock "k8s.io/utils/clock/testing"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
+	estimatorclient "github.com/karmada-io/karmada/pkg/estimator/client"
 	"github.com/karmada-io/karmada/pkg/features"
+	clusterlister "github.com/karmada-io/karmada/pkg/generated/listers/cluster/v1alpha1"
 	schedulercache "github.com/karmada-io/karmada/pkg/scheduler/cache"
+	"github.com/karmada-io/karmada/pkg/scheduler/framework"
 	"github.com/karmada-io/karmada/pkg/util"
 	"github.com/karmada-io/karmada/pkg/util/indexregistry"
 )
@@ -841,4 +851,166 @@ func TestFilterPreemptionCandidates_MissingIndex(t *testing.T) {
 	if _, err := filterPreemptionCandidates(indexer, "member1", &workv1alpha2.ResourceBindingSpec{}); err == nil {
 		t.Error("filterPreemptionCandidates() expected an error when the cluster index is not registered")
 	}
+}
+
+type victimSelectionFunc func(context.Context, estimatorclient.VictimSelectionRequest) (estimatorclient.VictimSelectionResponse, error)
+
+func (f victimSelectionFunc) SelectVictims(ctx context.Context, req estimatorclient.VictimSelectionRequest) (estimatorclient.VictimSelectionResponse, error) {
+	return f(ctx, req)
+}
+
+func TestSelectPreemptionVictims(t *testing.T) {
+	for _, gate := range []featuregate.Feature{features.PriorityBasedScheduling, features.PriorityBasedPreemptiveScheduling} {
+		original := features.FeatureGate.Enabled(gate)
+		require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=true", gate)))
+		t.Cleanup(func() {
+			require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", gate, original)))
+		})
+	}
+	estimators := estimatorclient.GetSelectVictimsEstimators()
+	original := maps.Clone(estimators)
+	clear(estimators)
+	t.Cleanup(func() { clear(estimators); maps.Copy(estimators, original) })
+	clusters := []*clusterv1alpha1.Cluster{{ObjectMeta: metav1.ObjectMeta{Name: "member1"}}, {ObjectMeta: metav1.ObjectMeta{Name: "member2"}}}
+	for _, tt := range []struct {
+		name                     string
+		activeClaim, noEstimator bool
+		response                 estimatorclient.VictimSelectionResponse
+		rpcErr                   error
+		wantCalls                int
+		wantPreemption           bool
+	}{
+		{name: "selects on the next feasible cluster", response: estimatorclient.VictimSelectionResponse{Feasible: true, SelectedVictims: []types.NamespacedName{{Namespace: "team-a", Name: "low"}}}, wantCalls: 2, wantPreemption: true},
+		{name: "active claim prevents repeating the RPC", activeClaim: true},
+		{name: "estimator unavailable", noEstimator: true},
+		{name: "estimator error", rpcErr: errors.New("timeout"), wantCalls: 2},
+		{name: "infeasible", wantCalls: 2},
+		{name: "feasible without victims", response: estimatorclient.VictimSelectionResponse{Feasible: true}, wantCalls: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clear(estimators)
+			preemptor := &workv1alpha2.ResourceBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "preemptor"},
+				Spec: workv1alpha2.ResourceBindingSpec{
+					Resource: workv1alpha2.ObjectReference{Namespace: "team-a"}, Replicas: 3,
+					ReplicaRequirements: &workv1alpha2.ReplicaRequirements{ResourceRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}},
+					Placement:           &policyv1alpha1.Placement{SpreadConstraints: []policyv1alpha1.SpreadConstraint{{SpreadByField: policyv1alpha1.SpreadByFieldCluster, MaxGroups: 1}}},
+					SchedulePriority:    &workv1alpha2.SchedulePriority{Priority: 100, PreemptionPolicy: new(workv1alpha2.PreemptLowerPriority)},
+				},
+			}
+			low := newCandidateBinding("low", func(rb *workv1alpha2.ResourceBinding) {
+				rb.Spec.Clusters = append(rb.Spec.Clusters, workv1alpha2.TargetCluster{Name: "member2", Replicas: 1})
+			})
+			high := newCandidateBinding("high", func(rb *workv1alpha2.ResourceBinding) {
+				rb.Spec.SchedulePriority.Priority = 50
+				rb.Spec.Clusters = low.Spec.Clusters
+			})
+			schedulerCache := schedulercache.NewCache(nil, newBindingClusterIndexer(t, low, high), 0)
+			claims := schedulerCache.PreemptionClaims()
+			if tt.activeClaim {
+				claims.Set(schedulercache.PreemptionClaim{BindingKey: "team-a/preemptor", Cluster: "member1"})
+			}
+			beforeFirst, beforeSecond := claims.ClaimsOnCluster("member1"), claims.ClaimsOnCluster("member2")
+			calls := 0
+			if !tt.noEstimator {
+				estimators["test"] = victimSelectionFunc(func(_ context.Context, req estimatorclient.VictimSelectionRequest) (estimatorclient.VictimSelectionResponse, error) {
+					calls++
+					require.Equal(t, "team-a", req.PreemptorNamespace)
+					require.Len(t, req.PreemptorComponents, 1)
+					require.EqualValues(t, 3, req.PreemptorComponents[0].Replicas)
+					require.Len(t, req.Candidates, 2)
+					require.Equal(t, "high", req.Candidates[0].Binding.Name)
+					require.Equal(t, []metav1.LabelSelector{*high.Spec.PodSelector}, req.Candidates[0].PodSelectors)
+					if tt.wantPreemption && req.Cluster == "member1" {
+						return estimatorclient.VictimSelectionResponse{}, nil
+					}
+					return tt.response, tt.rpcErr
+				})
+			}
+			result := SelectPreemptionVictims(context.Background(), preemptor, clusters, schedulerCache)
+			require.Equal(t, tt.wantCalls, calls)
+			require.Equal(t, beforeFirst, claims.ClaimsOnCluster("member1"), "selection must not change claims")
+			require.Equal(t, beforeSecond, claims.ClaimsOnCluster("member2"), "selection must not create a claim")
+			if !tt.wantPreemption {
+				require.Nil(t, result)
+				return
+			}
+			require.NotNil(t, result)
+			require.Equal(t, "member2", result.Cluster)
+			require.Equal(t, []*workv1alpha2.ResourceBinding{low}, result.Victims)
+			want := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1500m"), corev1.ResourcePods: resource.MustParse("3")}
+			for name, quantity := range want {
+				got := result.ResourceNeed[name]
+				require.Zero(t, got.Cmp(quantity), "resource need %s = %s, want %s", name, got.String(), quantity.String())
+			}
+		})
+	}
+}
+
+func TestScheduleReturnsCapacityErrorWithoutPreemption(t *testing.T) {
+	for _, gate := range []featuregate.Feature{features.PriorityBasedScheduling, features.PriorityBasedPreemptiveScheduling} {
+		original := features.FeatureGate.Enabled(gate)
+		require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=true", gate)))
+		t.Cleanup(func() { require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", gate, original))) })
+	}
+	replicaEstimators := estimatorclient.GetReplicaEstimators()
+	originalReplicas := maps.Clone(replicaEstimators)
+	clear(replicaEstimators)
+	replicaEstimators["general-estimator"] = estimatorclient.NewGeneralEstimator()
+	t.Cleanup(func() { clear(replicaEstimators); maps.Copy(replicaEstimators, originalReplicas) })
+	victimEstimators := estimatorclient.GetSelectVictimsEstimators()
+	originalVictims := maps.Clone(victimEstimators)
+	clear(victimEstimators)
+	t.Cleanup(func() { clear(victimEstimators); maps.Copy(victimEstimators, originalVictims) })
+	calls := 0
+	victimEstimators["test"] = victimSelectionFunc(func(context.Context, estimatorclient.VictimSelectionRequest) (estimatorclient.VictimSelectionResponse, error) {
+		calls++
+		return estimatorclient.VictimSelectionResponse{Feasible: true, SelectedVictims: []types.NamespacedName{{Namespace: "team-a", Name: "low"}}}, nil
+	})
+	cluster := &clusterv1alpha1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "member1"},
+		Status: clusterv1alpha1.ClusterStatus{ResourceSummary: &clusterv1alpha1.ResourceSummary{
+			Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0"), corev1.ResourcePods: resource.MustParse("10")},
+		}},
+	}
+	clusterIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	require.NoError(t, clusterIndexer.Add(cluster))
+	schedulerCache := schedulercache.NewCache(clusterlister.NewClusterLister(clusterIndexer), newBindingClusterIndexer(t, newCandidateBinding("low")), 0)
+	algorithm, err := NewGenericScheduler(schedulerCache, nil)
+	require.NoError(t, err)
+	spec := &workv1alpha2.ResourceBindingSpec{
+		Resource: workv1alpha2.ObjectReference{Namespace: "team-a"}, Replicas: 3,
+		ReplicaRequirements: &workv1alpha2.ReplicaRequirements{ResourceRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}},
+		Placement: &policyv1alpha1.Placement{
+			SpreadConstraints: []policyv1alpha1.SpreadConstraint{{SpreadByField: policyv1alpha1.SpreadByFieldCluster, MaxGroups: 1}},
+			ReplicaScheduling: &policyv1alpha1.ReplicaSchedulingStrategy{ReplicaSchedulingType: policyv1alpha1.ReplicaSchedulingTypeDivided},
+		},
+		SchedulePriority: &workv1alpha2.SchedulePriority{Priority: 100, PreemptionPolicy: new(workv1alpha2.PreemptLowerPriority)},
+	}
+	result, err := algorithm.Schedule(context.Background(), spec, &workv1alpha2.ResourceBindingStatus{}, &ScheduleAlgorithmOption{})
+	var capacityErr *framework.InsufficientCapacityError
+	require.ErrorAs(t, err, &capacityErr)
+	require.Equal(t, []*clusterv1alpha1.Cluster{cluster}, capacityErr.CandidateClusters)
+	require.Empty(t, result.SuggestedClusters)
+	require.Zero(t, calls)
+	require.Empty(t, schedulerCache.PreemptionClaims().ClaimsOnCluster("member1"))
+}
+
+func TestPreemptionDemand(t *testing.T) {
+	spec := &workv1alpha2.ResourceBindingSpec{Replicas: 5,
+		ReplicaRequirements: &workv1alpha2.ReplicaRequirements{PriorityClassName: "important", NodeClaim: &workv1alpha2.NodeClaim{NodeSelector: map[string]string{"pool": "gpu"}}},
+		Clusters:            []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 3}},
+	}
+	demand := preemptionDemand(spec, "member1")
+	require.EqualValues(t, 2, demand.Replicas, "scale-up demand")
+	require.Equal(t, "important", demand.ReplicaRequirements.PriorityClassName)
+	require.Equal(t, spec.ReplicaRequirements.NodeClaim, demand.ReplicaRequirements.NodeClaim)
+	require.EqualValues(t, 5, preemptionDemand(spec, "member2").Replicas, "new target demand")
+	spec.Replicas = 2
+	require.LessOrEqual(t, preemptionDemand(spec, "member1").Replicas, int32(0), "scale-down demand")
+	spec.Replicas, spec.ReplicaRequirements = 0, nil
+	spec.Components = []workv1alpha2.Component{{Name: "worker", Replicas: 4}}
+	spec.Clusters[0].Components = []workv1alpha2.TargetComponent{{Name: "worker", Replicas: 1}}
+	require.EqualValues(t, 3, preemptionDemand(spec, "member1").Replicas, "component demand")
+	require.EqualValues(t, 4, spec.Components[0].Replicas, "modified the binding's component")
 }

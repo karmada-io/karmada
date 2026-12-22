@@ -597,7 +597,15 @@ func (s *Scheduler) scheduleResourceBindingWithClusterAffinity(rb *workv1alpha2.
 		return fmt.Errorf("failed to marshal placement of ResourceBinding %s: %w", rb.GetName(), err)
 	}
 
-	scheduleResult, err := s.Algorithm.Schedule(context.TODO(), &rb.Spec, &rb.Status, &core.ScheduleAlgorithmOption{EnableEmptyWorkloadPropagation: s.enableEmptyWorkloadPropagation})
+	scheduleResult, err := s.Algorithm.Schedule(context.TODO(), &rb.Spec, &rb.Status, &core.ScheduleAlgorithmOption{
+		EnableEmptyWorkloadPropagation: s.enableEmptyWorkloadPropagation,
+	})
+	var capacityErr *framework.InsufficientCapacityError
+	if errors.As(err, &capacityErr) {
+		if preemptionErr := s.preempt(rb, capacityErr); preemptionErr != nil {
+			return preemptionErr
+		}
+	}
 	var fitErr *framework.FitError
 	// in case of no cluster error, can not return but continue to patch(cleanup) the result.
 	if err != nil && !errors.As(err, &fitErr) {
@@ -943,7 +951,8 @@ func (s *Scheduler) handleErr(err error, bindingInfo *internalqueue.QueuedBindin
 	}
 
 	var insufficientCapacityErr *framework.InsufficientCapacityError
-	if errors.As(err, &insufficientCapacityErr) {
+	var preemptingErr *framework.PreemptingError
+	if errors.As(err, &insufficientCapacityErr) || errors.As(err, &preemptingErr) {
 		s.priorityQueue.PushUnschedulableIfNotPresent(bindingInfo)
 	} else {
 		s.priorityQueue.PushBackoffIfNotPresent(bindingInfo)
