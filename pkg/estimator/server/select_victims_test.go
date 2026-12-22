@@ -120,6 +120,8 @@ func TestSelectVictims(t *testing.T) {
 func TestSelectVictimsRejectsZeroWork(t *testing.T) {
 	for _, components := range [][]*pb.Component{nil, {nil}, {{Replicas: 0}}, {nil, {Replicas: 0}}} {
 		es := newVictimSelectionServer(t, []*corev1.Node{victimSelectionNode("node", "4", "10")}, nil)
+		// Verify zero-work requests fail fast before snapshotting the cache.
+		es.Cache = failingVictimSelectionCache{Cache: es.Cache}
 		called := false
 		// Keep this regression from entering the real simulator's MaxInt32
 		// empty-set loop if the guard is accidentally removed.

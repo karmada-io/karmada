@@ -33,10 +33,15 @@ import (
 	"github.com/karmada-io/karmada/pkg/util"
 )
 
+var _ ReplicaEstimator = &SchedulerEstimator{}
+var _ UnschedulableReplicaEstimator = &SchedulerEstimator{}
+var _ SelectVictimsEstimator = &SchedulerEstimator{}
+
 // RegisterSchedulerEstimator will register a SchedulerEstimator.
 func RegisterSchedulerEstimator(se *SchedulerEstimator) {
 	replicaEstimators["scheduler-estimator"] = se
 	unschedulableReplicaEstimators["scheduler-estimator"] = se
+	selectVictimsEstimators["scheduler-estimator"] = se
 }
 
 type getClusterReplicasFunc func(ctx context.Context, cluster string) (int32, error)

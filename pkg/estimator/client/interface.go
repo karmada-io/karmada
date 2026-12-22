@@ -35,6 +35,7 @@ const UnauthenticReplica = -1
 var (
 	replicaEstimators              = map[string]ReplicaEstimator{}
 	unschedulableReplicaEstimators = map[string]UnschedulableReplicaEstimator{}
+	selectVictimsEstimators        = map[string]SelectVictimsEstimator{}
 )
 
 // ReplicaEstimator estimates how many replicas a workload can run on each target cluster,
@@ -139,6 +140,11 @@ type UnschedulableReplicaEstimator interface {
 	GetUnschedulableReplicas(ctx context.Context, clusters []string, reference *workv1alpha2.ObjectReference, unschedulableThreshold time.Duration) ([]workv1alpha2.TargetCluster, error)
 }
 
+// SelectVictimsEstimator is an estimator which selects preemption victims in a target cluster.
+type SelectVictimsEstimator interface {
+	SelectVictims(ctx context.Context, req VictimSelectionRequest) (VictimSelectionResponse, error)
+}
+
 // GetReplicaEstimators returns all replica estimators.
 func GetReplicaEstimators() map[string]ReplicaEstimator {
 	return replicaEstimators
@@ -147,4 +153,9 @@ func GetReplicaEstimators() map[string]ReplicaEstimator {
 // GetUnschedulableReplicaEstimators returns all unschedulable replica estimators.
 func GetUnschedulableReplicaEstimators() map[string]UnschedulableReplicaEstimator {
 	return unschedulableReplicaEstimators
+}
+
+// GetSelectVictimsEstimators returns all victim selection estimators.
+func GetSelectVictimsEstimators() map[string]SelectVictimsEstimator {
+	return selectVictimsEstimators
 }
