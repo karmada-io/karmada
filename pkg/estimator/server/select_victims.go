@@ -46,8 +46,8 @@ func (es *AccurateSchedulerEstimatorServer) SelectVictims(ctx context.Context, r
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if request.GetCluster() != es.clusterName {
-		return nil, fmt.Errorf("cluster name does not match, got: %s, desire: %s", request.GetCluster(), es.clusterName)
+	if err := es.validateSelectVictimsRequest(request); err != nil {
+		return nil, err
 	}
 
 	// groups[i] contains the assigned, non-terminal Pods for request.Candidates[i].
@@ -102,6 +102,22 @@ func (es *AccurateSchedulerEstimatorServer) SelectVictims(ctx context.Context, r
 	return &pb.SelectVictimsResponse{Feasible: true, SelectedVictims: victims}, nil
 }
 
+func (es *AccurateSchedulerEstimatorServer) validateSelectVictimsRequest(request *pb.SelectVictimsRequest) error {
+	if request.GetCluster() != es.clusterName {
+		return fmt.Errorf("cluster name does not match, got: %s, desire: %s", request.GetCluster(), es.clusterName)
+	}
+	// The node resource estimator keeps scheduling component sets until one no
+	// longer fits. If no component has a positive replica count, a component set
+	// consumes nothing and the simulation would loop MaxInt32 times, so reject
+	// such a request up front.
+	if !slices.ContainsFunc(request.GetPreemptorComponents(), func(component *pb.Component) bool {
+		return component.GetReplicas() > 0
+	}) {
+		return fmt.Errorf("preemptor components must contain a positive replica count")
+	}
+	return nil
+}
+
 // reprieveVictimCandidates tries restoring each binding's entire Pod group to
 // the cloned nodes. groups and request.Candidates have the same order and length.
 func (es *AccurateSchedulerEstimatorServer) reprieveVictimCandidates(ctx context.Context, nodes map[string]*schedulerframework.NodeInfo, groups [][]*corev1.Pod, request *pb.SelectVictimsRequest) ([]*pb.SelectedVictim, error) {
@@ -150,15 +166,6 @@ func (es *AccurateSchedulerEstimatorServer) preemptorFits(ctx context.Context, n
 	}
 	if len(nodes) == 0 {
 		return false, nil
-	}
-	// The node resource estimator keeps scheduling component sets until one no
-	// longer fits. If no component has a positive replica count, a component set
-	// consumes nothing and the simulation would loop MaxInt32 times, so reject
-	// such a request up front.
-	if !slices.ContainsFunc(request.GetPreemptorComponents(), func(component *pb.Component) bool {
-		return component.GetReplicas() > 0
-	}) {
-		return false, fmt.Errorf("preemptor components must contain a positive replica count")
 	}
 	// Rebuild derived snapshot state after Pod changes. A fit requires one full
 	// component set, including all replicas, and all configured plugin constraints.
