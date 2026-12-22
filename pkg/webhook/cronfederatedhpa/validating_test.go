@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-co-op/gocron"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
@@ -306,6 +308,58 @@ func Test_validateCronFederatedHPASpec(t *testing.T) {
 				if tt.expectedErr != "" {
 					t.Errorf("unexpected no error, expected to contain:\n  %s", tt.expectedErr)
 				}
+			}
+		})
+	}
+}
+
+func Test_validateCronFederatedHPARules_schedule(t *testing.T) {
+	rulesFld := field.NewPath("spec").Child("rules")
+
+	tests := []struct {
+		name        string
+		schedule    string
+		expectedErr string
+	}{
+		{name: "five fields", schedule: "0 0 13 * 5"},
+		{name: "step and range", schedule: "*/5 9-17 * * MON-FRI"},
+		{name: "question mark", schedule: "0 0 ? * *"},
+		{name: "predefined schedule", schedule: "@hourly"},
+		{name: "interval", schedule: "@every 1h"},
+		{name: "spaces around a predefined schedule", schedule: " @daily "},
+		{name: "last day of month", schedule: "0 0 L * *", expectedErr: "invalid cron format"},
+		{name: "nearest weekday", schedule: "0 0 15W * *", expectedErr: "invalid cron format"},
+		{name: "nth weekday", schedule: "0 0 * * 1#2", expectedErr: "invalid cron format"},
+		{name: "seconds field", schedule: "*/30 * * * * *", expectedErr: "invalid cron format"},
+		{name: "year field", schedule: "0 0 * * * 2030", expectedErr: "invalid cron format"},
+		{name: "sunday as 7", schedule: "0 0 * * 7", expectedErr: "invalid cron format"},
+		{name: "TZ in schedule", schedule: "TZ=Asia/Shanghai 0 0 * * *", expectedErr: "cannot use TZ or CRON_TZ in schedule"},
+		{name: "CRON_TZ in schedule", schedule: "CRON_TZ=UTC 0 0 * * *", expectedErr: "cannot use TZ or CRON_TZ in schedule"},
+		{name: "malformed TZ prefix", schedule: "TZ=0", expectedErr: "cannot use TZ or CRON_TZ in schedule"},
+		{name: "CRON_TZ without schedule", schedule: "CRON_TZ=UTC", expectedErr: "cannot use TZ or CRON_TZ in schedule"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules := []autoscalingv1alpha1.CronFederatedHPARule{
+				{Name: "bar", Schedule: tt.schedule, TargetReplicas: ptr.To[int32](1)},
+			}
+			err := validateCronFederatedHPARules(rules, false, "Deployment", rulesFld).ToAggregate()
+			if tt.expectedErr == "" {
+				if err != nil {
+					t.Fatalf("expected no error, but got: %v", err)
+				}
+				// The controller schedules the rule with gocron, which must accept
+				// every schedule that the webhook accepts.
+				if _, err := gocron.NewScheduler(time.UTC).Cron(tt.schedule).Do(func() {}); err != nil {
+					t.Errorf("schedule accepted by the webhook is rejected by the controller's scheduler: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error containing %q, but got none", tt.expectedErr)
+			}
+			if !strings.Contains(err.Error(), tt.expectedErr) {
+				t.Errorf("expected to contain:\n  %s\ngot:\n  %s", tt.expectedErr, err.Error())
 			}
 		})
 	}
