@@ -49,6 +49,7 @@ karmadactl register [karmada-apiserver-endpoint]
       --kubeconfig string                             Path to the kubeconfig file of member cluster.
   -n, --namespace string                              Namespace the karmada-agent component deployed. (default "karmada-system")
       --proxy-server-address string                   Address of the proxy server that is used to proxy to the cluster.
+      --report-secrets strings                        The secrets that karmada-agent is allowed to report to the Karmada control plane during registering. Valid values are 'KubeCredentials', 'KubeImpersonator' and 'None'. e.g 'KubeCredentials,KubeImpersonator' or 'None'. (default [KubeCredentials,KubeImpersonator])
       --token string                                  For token-based discovery, the token used to validate cluster information fetched from the API server.
 ```
 

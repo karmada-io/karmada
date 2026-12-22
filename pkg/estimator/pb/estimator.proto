@@ -246,3 +246,73 @@ message UnschedulableReplicasResponse {
   // +required
   int32 unschedulableReplicas = 1;
 }
+
+// SelectVictimsRequest asks which candidate bindings must be evicted from a
+// cluster to make room for the preemptor. Invalid requests and evaluation
+// failures must be returned as RPC errors.
+message SelectVictimsRequest {
+  // Cluster is the target cluster for victim selection.
+  // +required
+  string cluster = 1;
+
+  // PreemptorComponents describes one full set of components that must fit on
+  // the target cluster. A single-template workload is represented by one
+  // component whose replicas is the number of replicas needed on the cluster.
+  // +required
+  repeated Component preemptorComponents = 2;
+
+  // PreemptorNamespace is the namespace of the preemptor, used by estimation
+  // plugins that evaluate namespace-scoped constraints such as resource quotas.
+  // +required
+  string preemptorNamespace = 3;
+
+  // Candidates contains eligible victim bindings in scheduler-defined reprieve
+  // order. The estimator tries to retain candidates in this order.
+  // +required
+  repeated VictimCandidate candidates = 4;
+}
+
+// VictimCandidate identifies a binding and the Pods it manages on the target
+// cluster. The scheduler supplies candidates after applying preemption policy.
+message VictimCandidate {
+  // BindingName is the name of the binding.
+  // +required
+  string bindingName = 1;
+
+  // Namespace is the binding namespace in which its Pods are looked up.
+  // +required
+  string namespace = 2;
+
+  // PodSelectorBytes identifies the candidate's Pods. Each entry is a
+  // proto-serialized metav1.LabelSelector produced by LabelSelector.Marshal()
+  // and decoded with LabelSelector.Unmarshal(). Selectors are ORed, and a Pod
+  // matched by multiple selectors is counted only once. Missing, empty or
+  // invalid selectors must not result in namespace-wide Pod selection.
+  // +required
+  repeated bytes podSelectorBytes = 3;
+}
+
+// SelectedVictim identifies a binding that must be evicted from the target cluster.
+message SelectedVictim {
+  // BindingName is the name of the binding.
+  // +required
+  string bindingName = 1;
+
+  // Namespace is the namespace of the binding.
+  // +required
+  string namespace = 2;
+}
+
+// SelectVictimsResponse reports whether the preemptor can fit after evicting
+// the selected victim bindings from the target cluster.
+message SelectVictimsResponse {
+  // Feasible is true if the preemptor can fit after candidate bindings are
+  // removed. It may be true with no selected victims if eviction is unnecessary.
+  // +required
+  bool feasible = 1;
+
+  // SelectedVictims identifies the original candidate bindings that must be
+  // evicted. It must be empty when feasible is false.
+  // +optional
+  repeated SelectedVictim selectedVictims = 2;
+}

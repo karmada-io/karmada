@@ -20,12 +20,14 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1193,6 +1195,148 @@ func TestApplyClusterPolicy(t *testing.T) {
 	}
 }
 
+func TestBuildResourceBindingWithSchedulePriorityPreemptionPolicy(t *testing.T) {
+	originalFeatureGate := features.FeatureGate.DeepCopy()
+	t.Cleanup(func() {
+		features.FeatureGate = originalFeatureGate
+	})
+
+	preemptLowerPriority := corev1.PreemptLowerPriority
+	preemptNever := corev1.PreemptNever
+	unknownPreemptionPolicy := corev1.PreemptionPolicy("Unknown")
+	wantPreemptLowerPriority := workv1alpha2.PreemptLowerPriority
+
+	tests := []struct {
+		name                           string
+		priorityBasedSchedulingEnabled bool
+		preemptiveSchedulingEnabled    bool
+		priorityClassPreemptionPolicy  *corev1.PreemptionPolicy
+		priorityClassExists            bool
+		wantSchedulePriority           bool
+		wantBindingPreemptionPolicy    *workv1alpha2.PreemptionPolicy
+		wantErr                        bool
+	}{
+		{
+			name:                           "API-defaulted or explicit preempt lower priority maps when both feature gates are enabled",
+			priorityBasedSchedulingEnabled: true,
+			preemptiveSchedulingEnabled:    true,
+			priorityClassPreemptionPolicy:  &preemptLowerPriority,
+			priorityClassExists:            true,
+			wantSchedulePriority:           true,
+			wantBindingPreemptionPolicy:    &wantPreemptLowerPriority,
+		},
+		{
+			name:                           "never leaves binding preemption policy unset",
+			priorityBasedSchedulingEnabled: true,
+			preemptiveSchedulingEnabled:    true,
+			priorityClassPreemptionPolicy:  &preemptNever,
+			priorityClassExists:            true,
+			wantSchedulePriority:           true,
+		},
+		{
+			name:                           "nil priority class preemption policy leaves binding policy unset",
+			priorityBasedSchedulingEnabled: true,
+			preemptiveSchedulingEnabled:    true,
+			priorityClassExists:            true,
+			wantSchedulePriority:           true,
+		},
+		{
+			name:                           "unknown priority class preemption policy leaves binding policy unset",
+			priorityBasedSchedulingEnabled: true,
+			preemptiveSchedulingEnabled:    true,
+			priorityClassPreemptionPolicy:  &unknownPreemptionPolicy,
+			priorityClassExists:            true,
+			wantSchedulePriority:           true,
+		},
+		{
+			name:                           "disabled preemptive scheduling leaves binding policy unset",
+			priorityBasedSchedulingEnabled: true,
+			priorityClassPreemptionPolicy:  &preemptLowerPriority,
+			priorityClassExists:            true,
+			wantSchedulePriority:           true,
+		},
+		{
+			name:                          "disabled priority based scheduling leaves schedule priority unset",
+			preemptiveSchedulingEnabled:   true,
+			priorityClassPreemptionPolicy: &preemptLowerPriority,
+			priorityClassExists:           true,
+		},
+		{
+			name:                           "missing priority class returns an error",
+			priorityBasedSchedulingEnabled: true,
+			preemptiveSchedulingEnabled:    true,
+			wantErr:                        true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := features.FeatureGate.Set(fmt.Sprintf("%s=%t,%s=%t",
+				features.PriorityBasedScheduling,
+				test.priorityBasedSchedulingEnabled,
+				features.PriorityBasedPreemptiveScheduling,
+				test.preemptiveSchedulingEnabled,
+			)); err != nil {
+				t.Fatalf("failed to set feature gates: %v", err)
+			}
+
+			const priorityClassName = "high-priority"
+			scheme := setupTestScheme()
+			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
+			if test.priorityClassExists {
+				clientBuilder = clientBuilder.WithObjects(&schedulingv1.PriorityClass{
+					ObjectMeta:       metav1.ObjectMeta{Name: priorityClassName},
+					Value:            1000,
+					PreemptionPolicy: test.priorityClassPreemptionPolicy,
+				})
+			}
+
+			detector := &ResourceDetector{
+				Client:              clientBuilder.Build(),
+				EventRecorder:       record.NewFakeRecorder(10),
+				ResourceInterpreter: &mockResourceInterpreter{},
+			}
+			object := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "apps/v1",
+					"kind":       "Deployment",
+					"metadata": map[string]any{
+						"name":      "test-deployment",
+						"namespace": "default",
+						"uid":       "test-uid",
+					},
+				},
+			}
+			policySpec := &policyv1alpha1.PropagationSpec{
+				SchedulePriority: &policyv1alpha1.SchedulePriority{
+					PriorityClassSource: policyv1alpha1.KubePriorityClass,
+					PriorityClassName:   priorityClassName,
+				},
+			}
+
+			binding, err := detector.BuildResourceBinding(object, policySpec, "policy-id", metav1.ObjectMeta{}, func(_ metav1.Object, _ string, _ metav1.ObjectMeta) {})
+			if test.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, binding)
+				return
+			}
+
+			if !assert.NoError(t, err) || !assert.NotNil(t, binding) {
+				return
+			}
+			if !test.wantSchedulePriority {
+				assert.Nil(t, binding.Spec.SchedulePriority)
+				return
+			}
+
+			if assert.NotNil(t, binding.Spec.SchedulePriority) {
+				assert.Equal(t, int32(1000), binding.Spec.SchedulePriority.Priority)
+				assert.Equal(t, test.wantBindingPreemptionPolicy, binding.Spec.SchedulePriority.PreemptionPolicy)
+			}
+		})
+	}
+}
+
 func TestEnqueueResourceKeyWithActivationPref(t *testing.T) {
 	testClusterWideKey := keys.ClusterWideKey{
 		Group:     "foo",
@@ -1265,6 +1409,7 @@ func setupTestScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	_ = workv1alpha2.Install(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = schedulingv1.AddToScheme(scheme)
 	_ = policyv1alpha1.Install(scheme)
 	return scheme
 }
@@ -1347,6 +1492,10 @@ func (m *mockResourceInterpreter) GetComponents(_ *unstructured.Unstructured) ([
 	return nil, nil
 }
 
+func (m *mockResourceInterpreter) GetPodSelector(_ *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	return nil, nil
+}
+
 func (m *mockResourceInterpreter) Start(_ context.Context) error {
 	return nil
 }
@@ -1381,4 +1530,131 @@ func (m *mockResourceInterpreter) ReflectStatus(_ *unstructured.Unstructured) (*
 
 func (m *mockResourceInterpreter) InterpretHealth(_ *unstructured.Unstructured) (bool, error) {
 	return true, nil
+}
+
+// podSelectorMockInterpreter is a mock covering the replica and pod selector hooks.
+type podSelectorMockInterpreter struct {
+	mockResourceInterpreter
+	enabledOperations []configv1alpha1.InterpreterOperation
+	selector          *metav1.LabelSelector
+	selectorErr       error
+}
+
+func (m *podSelectorMockInterpreter) HookEnabled(_ schema.GroupVersionKind, op configv1alpha1.InterpreterOperation) bool {
+	return slices.Contains(m.enabledOperations, op)
+}
+
+func (m *podSelectorMockInterpreter) GetReplicas(_ *unstructured.Unstructured) (int32, *workv1alpha2.ReplicaRequirements, error) {
+	return 3, nil, nil
+}
+
+func (m *podSelectorMockInterpreter) GetComponents(_ *unstructured.Unstructured) ([]workv1alpha2.Component, error) {
+	return []workv1alpha2.Component{{Name: "jobmanager", Replicas: 1}, {Name: "taskmanager", Replicas: 2}}, nil
+}
+
+func (m *podSelectorMockInterpreter) GetPodSelector(_ *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	return m.selector, m.selectorErr
+}
+
+func TestApplyReplicaInterpretation_PodSelector(t *testing.T) {
+	originalFeatureGate := features.FeatureGate.DeepCopy()
+	t.Cleanup(func() {
+		features.FeatureGate = originalFeatureGate
+	})
+
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+	replicaAndSelector := []configv1alpha1.InterpreterOperation{
+		configv1alpha1.InterpreterOperationInterpretReplica,
+		configv1alpha1.InterpreterOperationInterpretPodSelector,
+	}
+
+	tests := []struct {
+		name              string
+		preemptionEnabled bool
+		componentsEnabled bool
+		interpreter       *podSelectorMockInterpreter
+		wantSelector      *metav1.LabelSelector
+	}{
+		{
+			name:              "preemption disabled: selector is not populated",
+			preemptionEnabled: false,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: selector},
+			wantSelector:      nil,
+		},
+		{
+			name:              "preemption enabled: selector is populated",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: selector},
+			wantSelector:      selector,
+		},
+		{
+			name:              "pod selector hook not enabled",
+			preemptionEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: []configv1alpha1.InterpreterOperation{configv1alpha1.InterpreterOperationInterpretReplica},
+				selector:          selector,
+			},
+			wantSelector: nil,
+		},
+		{
+			name:              "interpreter error is not fatal",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selectorErr: fmt.Errorf("boom")},
+			wantSelector:      nil,
+		},
+		{
+			name:              "empty selector is not stored",
+			preemptionEnabled: true,
+			interpreter:       &podSelectorMockInterpreter{enabledOperations: replicaAndSelector, selector: &metav1.LabelSelector{}},
+			wantSelector:      nil,
+		},
+		{
+			name:              "invalid selector is not stored",
+			preemptionEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: replicaAndSelector,
+				selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "app", Operator: "Unknown", Values: []string{"nginx"}},
+				}},
+			},
+			wantSelector: nil,
+		},
+		{
+			name:              "workload interpreted by components does not get a binding-level selector",
+			preemptionEnabled: true,
+			componentsEnabled: true,
+			interpreter: &podSelectorMockInterpreter{
+				enabledOperations: append([]configv1alpha1.InterpreterOperation{configv1alpha1.InterpreterOperationInterpretComponent}, replicaAndSelector...),
+				selector:          selector,
+			},
+			wantSelector: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := features.FeatureGate.Set(fmt.Sprintf("%s=%t,%s=%t,%s=%t",
+				features.PriorityBasedScheduling, tt.preemptionEnabled,
+				features.PriorityBasedPreemptiveScheduling, tt.preemptionEnabled,
+				features.MultiplePodTemplatesScheduling, tt.componentsEnabled)); err != nil {
+				t.Fatalf("failed to set feature gate: %v", err)
+			}
+
+			detector := &ResourceDetector{
+				EventRecorder:       record.NewFakeRecorder(10),
+				ResourceInterpreter: tt.interpreter,
+			}
+			object := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "apps/v1",
+					"kind":       "Deployment",
+					"metadata":   map[string]any{"name": "nginx", "namespace": "default"},
+				},
+			}
+
+			spec := workv1alpha2.ResourceBindingSpec{}
+			assert.NoError(t, detector.applyReplicaInterpretation(object, &spec))
+			assert.Equal(t, tt.wantSelector, spec.PodSelector)
+		})
+	}
 }

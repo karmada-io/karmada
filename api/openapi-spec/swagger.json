@@ -18760,6 +18760,10 @@
           "description": "HealthInterpretation describes the health assessment rules by which Karmada can assess the health state of the resource type.",
           "$ref": "#/definitions/com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.HealthInterpretation"
         },
+        "podSelector": {
+          "description": "PodSelector describes the rules for Karmada to discover the label selector that identifies the Pods derived from the resource. It is intended for CRD resources with a single pod template whose replicas are discovered by ReplicaResource. It is usually not needed for Kubernetes native resources (e.g. Deployment) as Karmada knows how to discover it. If set, the built-in rule is ignored. This will only be used when the feature gate 'PriorityBasedPreemptiveScheduling' is enabled.",
+          "$ref": "#/definitions/com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation"
+        },
         "replicaResource": {
           "description": "ReplicaResource describes the rules for Karmada to discover the resource's replica as well as resource requirements. It would be useful for those CRD resources that declare workload types like Deployment. It is usually not needed for Kubernetes native resources(Deployment, Job) as Karmada knows how to discover info from them. But if it is set, the built-in discovery rules will be ignored.",
           "$ref": "#/definitions/com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.ReplicaResourceRequirement"
@@ -18839,6 +18843,20 @@
       "properties": {
         "luaScript": {
           "description": "LuaScript holds the Lua script that is used to retain runtime values to the desired specification.\n\nThe script should implement a function as follows:\n\n```\n  luaScript: \u003e\n      function Retain(desiredObj, observedObj)\n          desiredObj.spec.fieldFoo = observedObj.spec.fieldFoo\n          return desiredObj\n      end\n```\n\nThe content of the LuaScript needs to be a whole function including both declaration and implementation.\n\nThe parameters will be supplied by the system:\n  - desiredObj: the object represents the configuration to be applied\n      to the member cluster.\n  - observedObj: the object represents the configuration that is observed\n      from a specific member cluster.\n\nThe returned object should be a retained configuration which will be applied to member cluster eventually.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation": {
+      "description": "PodSelectorInterpretation holds the scripts for discovering the label selector that identifies the Pods derived from a resource with a single pod template.",
+      "type": "object",
+      "required": [
+        "luaScript"
+      ],
+      "properties": {
+        "luaScript": {
+          "description": "LuaScript holds the Lua script that is used to discover the label selector of the Pods.\n\nThe script should implement a function as follows:\n\n```\n  luaScript: \u003e\n      function GetPodSelector(desiredObj)\n          return desiredObj.spec.selector\n      end\n```\n\nThe content of the LuaScript needs to be a whole function including both declaration and implementation.\n\nThe parameters will be supplied by the system:\n  - desiredObj: the object represents the configuration to be applied\n      to the member cluster.\n\nThe function expects one return value:\n  - podSelector: a label selector(same schema as metav1.LabelSelector) that\n      identifies the Pods derived from the resource. Return nil if the\n      Pods can not be identified.\nThe returned value will be set into a ResourceBinding or ClusterResourceBinding.",
           "type": "string",
           "default": ""
         }
@@ -21803,6 +21821,10 @@
           "description": "Placement represents the rule for select clusters to propagate resources.",
           "$ref": "#/definitions/com.github.karmada-io.karmada.pkg.apis.policy.v1alpha1.Placement"
         },
+        "podSelector": {
+          "description": "PodSelector is the label selector that identifies the Pods derived from the referenced workload in member clusters.\n\nIt is used to locate the Pods of the binding, for example, when the scheduler evaluates the binding as a preemption victim. The Pods are looked up in the namespace of the binding.\n\nIt only applies to workloads with a single pod template (e.g. Deployment), that is, workloads described by the Replicas and ReplicaRequirements fields. It is discovered by the 'InterpretPodSelector' operation of the resource interpreter. Workloads with multiple pod templates declare the selector on each entry of Components instead.\n\nIf not set, the Pods of the binding cannot be located. The binding is still scheduled as usual and may still preempt other bindings, but it is never selected as a preemption victim.\n\nIt is only populated when the PriorityBasedPreemptiveScheduling feature gate is enabled.",
+          "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"
+        },
         "preserveResourcesOnDeletion": {
           "description": "PreserveResourcesOnDeletion controls whether resources should be preserved on the member clusters when the binding object is deleted. If set to true, resources will be preserved on the member clusters. Default is false, which means resources will be deleted along with the binding object. This setting applies to all Work objects created under this binding object.",
           "type": "boolean"
@@ -21891,6 +21913,10 @@
       "description": "SchedulePriority represents the scheduling priority assigned to workloads.",
       "type": "object",
       "properties": {
+        "preemptionPolicy": {
+          "description": "PreemptionPolicy specifies whether the binding may preempt lower-priority bindings. Only PreemptLowerPriority enables preemption. If not set, the binding never preempts. It is populated from the preemptionPolicy of the referenced PriorityClass.",
+          "type": "string"
+        },
         "priority": {
           "description": "Priority specifies the scheduling priority for the binding. Higher values indicate a higher priority. If not explicitly set, the default value is 0.",
           "type": "integer",
@@ -22170,7 +22196,7 @@
       }
     },
     "io.k8s.api.autoscaling.v2.HPAScalingRules": {
-      "description": "HPAScalingRules configures the scaling behavior for one direction via scaling Policy Rules and a configurable metric tolerance.\n\nScaling Policy Rules are applied after calculating DesiredReplicas from metrics for the HPA. They can limit the scaling velocity by specifying scaling policies. They can prevent flapping by specifying the stabilization window, so that the number of replicas is not set instantly, instead, the safest value from the stabilization window is chosen.\n\nThe tolerance is applied to the metric values and prevents scaling too eagerly for small metric variations. (Note that setting a tolerance requires the beta HPAConfigurableTolerance feature gate to be enabled.)",
+      "description": "HPAScalingRules configures the scaling behavior for one direction via scaling Policy Rules and a configurable metric tolerance.\n\nScaling Policy Rules are applied after calculating DesiredReplicas from metrics for the HPA. They can limit the scaling velocity by specifying scaling policies. They can prevent flapping by specifying the stabilization window, so that the number of replicas is not set instantly, instead, the safest value from the stabilization window is chosen.\n\nThe tolerance is applied to the metric values and prevents scaling too eagerly for small metric variations.",
       "type": "object",
       "properties": {
         "policies": {
@@ -22191,7 +22217,7 @@
           "format": "int32"
         },
         "tolerance": {
-          "description": "tolerance is the tolerance on the ratio between the current and desired metric value under which no updates are made to the desired number of replicas (e.g. 0.01 for 1%). Must be greater than or equal to zero. If not set, the default cluster-wide tolerance is applied (by default 10%).\n\nFor example, if autoscaling is configured with a memory consumption target of 100Mi, and scale-down and scale-up tolerances of 5% and 1% respectively, scaling will be triggered when the actual consumption falls below 95Mi or exceeds 101Mi.\n\nThis is an beta field and requires the HPAConfigurableTolerance feature gate to be enabled.",
+          "description": "tolerance is the tolerance on the ratio between the current and desired metric value under which no updates are made to the desired number of replicas (e.g. 0.01 for 1%). Must be greater than or equal to zero. If not set, the default cluster-wide tolerance is applied (by default 10%).\n\nFor example, if autoscaling is configured with a memory consumption target of 100Mi, and scale-down and scale-up tolerances of 5% and 1% respectively, scaling will be triggered when the actual consumption falls below 95Mi or exceeds 101Mi.",
           "$ref": "#/definitions/io.k8s.apimachinery.pkg.api.resource.Quantity"
         }
       }
@@ -22225,6 +22251,11 @@
         "message": {
           "description": "message is a human-readable explanation containing details about the transition",
           "type": "string"
+        },
+        "observedGeneration": {
+          "description": "observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.",
+          "type": "integer",
+          "format": "int64"
         },
         "reason": {
           "description": "reason is the reason for the condition's last transition.",
@@ -22352,7 +22383,7 @@
       ],
       "properties": {
         "containerResource": {
-          "description": "container resource refers to a resource metric (such as those specified in requests and limits) known to Kubernetes describing a single container in each pod in the current scale target (e.g. CPU or memory). Such metrics are built in to Kubernetes, and have special scaling options on top of those available to normal per-pod metrics using the \"pods\" source.",
+          "description": "containerResource refers to a resource metric (such as those specified in requests and limits) known to Kubernetes describing a single container in each pod in the current scale target (e.g. CPU or memory). Such metrics are built in to Kubernetes, and have special scaling options on top of those available to normal per-pod metrics using the \"pods\" source.",
           "$ref": "#/definitions/io.k8s.api.autoscaling.v2.ContainerResourceMetricStatus"
         },
         "external": {
@@ -22410,7 +22441,7 @@
       "type": "object",
       "properties": {
         "averageUtilization": {
-          "description": "currentAverageUtilization is the current value of the average of the resource metric across all relevant pods, represented as a percentage of the requested value of the resource for the pods.",
+          "description": "averageUtilization is the current value of the average of the resource metric across all relevant pods, represented as a percentage of the requested value of the resource for the pods.",
           "type": "integer",
           "format": "int32"
         },
@@ -22465,7 +22496,7 @@
           "$ref": "#/definitions/io.k8s.api.autoscaling.v2.MetricValueStatus"
         },
         "describedObject": {
-          "description": "DescribedObject specifies the descriptions of a object,such as kind,name apiVersion",
+          "description": "describedObject specifies the descriptions of a object,such as kind,name apiVersion",
           "default": {},
           "$ref": "#/definitions/io.k8s.api.autoscaling.v2.CrossVersionObjectReference"
         },
@@ -22957,6 +22988,7 @@
           "type": "string"
         },
         "http": {
+          "description": "http is a HTTP IngressRuleValue, which contains a list of http selectors",
           "$ref": "#/definitions/io.k8s.api.networking.v1.HTTPIngressRuleValue"
         }
       }
@@ -23511,6 +23543,11 @@
           "version": "v1alpha1"
         },
         {
+          "group": "lifecycle.k8s.io",
+          "kind": "DeleteOptions",
+          "version": "v1alpha1"
+        },
+        {
           "group": "multicluster.x-k8s.io",
           "kind": "DeleteOptions",
           "version": "v1alpha1"
@@ -23608,7 +23645,7 @@
         {
           "group": "scheduling.k8s.io",
           "kind": "DeleteOptions",
-          "version": "v1alpha2"
+          "version": "v1alpha3"
         },
         {
           "group": "scheduling.k8s.io",
@@ -23634,6 +23671,11 @@
           "group": "storage.k8s.io",
           "kind": "DeleteOptions",
           "version": "v1beta1"
+        },
+        {
+          "group": "storagemigration.k8s.io",
+          "kind": "DeleteOptions",
+          "version": "v1"
         },
         {
           "group": "storagemigration.k8s.io",
@@ -24281,6 +24323,11 @@
           "version": "v1alpha1"
         },
         {
+          "group": "lifecycle.k8s.io",
+          "kind": "WatchEvent",
+          "version": "v1alpha1"
+        },
+        {
           "group": "multicluster.x-k8s.io",
           "kind": "WatchEvent",
           "version": "v1alpha1"
@@ -24378,7 +24425,7 @@
         {
           "group": "scheduling.k8s.io",
           "kind": "WatchEvent",
-          "version": "v1alpha2"
+          "version": "v1alpha3"
         },
         {
           "group": "scheduling.k8s.io",
@@ -24408,6 +24455,11 @@
         {
           "group": "storagemigration.k8s.io",
           "kind": "WatchEvent",
+          "version": "v1"
+        },
+        {
+          "group": "storagemigration.k8s.io",
+          "kind": "WatchEvent",
           "version": "v1beta1"
         },
         {
@@ -24423,7 +24475,7 @@
       ]
     },
     "io.k8s.apimachinery.pkg.runtime.RawExtension": {
-      "description": "RawExtension is used to hold extensions in external versions.\n\nTo use this, make a field which has RawExtension as its type in your external, versioned struct, and Object in your internal struct. You also need to register your various plugin types.\n\n// Internal package:\n\n\ttype MyAPIObject struct {\n\t\truntime.TypeMeta `json:\",inline\"`\n\t\tMyPlugin runtime.Object `json:\"myPlugin\"`\n\t}\n\n\ttype PluginA struct {\n\t\tAOption string `json:\"aOption\"`\n\t}\n\n// External package:\n\n\ttype MyAPIObject struct {\n\t\truntime.TypeMeta `json:\",inline\"`\n\t\tMyPlugin runtime.RawExtension `json:\"myPlugin\"`\n\t}\n\n\ttype PluginA struct {\n\t\tAOption string `json:\"aOption\"`\n\t}\n\n// On the wire, the JSON will look something like this:\n\n\t{\n\t\t\"kind\":\"MyAPIObject\",\n\t\t\"apiVersion\":\"v1\",\n\t\t\"myPlugin\": {\n\t\t\t\"kind\":\"PluginA\",\n\t\t\t\"aOption\":\"foo\",\n\t\t},\n\t}\n\nSo what happens? Decode first uses json or yaml to unmarshal the serialized data into your external MyAPIObject. That causes the raw JSON to be stored, but not unpacked. The next step is to copy (using pkg/conversion) into the internal struct. The runtime package's DefaultScheme has conversion functions installed which will unpack the JSON stored in RawExtension, turning it into the correct object type, and storing it in the Object. (TODO: In the case where the object is of an unknown type, a runtime.Unknown object will be created and stored.)",
+      "description": "RawExtension is used to hold extensions in external versions.\n\nTo use this, make a field which has RawExtension as its type in your external, versioned struct, and Object in your internal struct. You also need to register your various plugin types.\n\n// Internal package:\n\n\ttype MyAPIObject struct {\n\t\truntime.TypeMeta `json:\"\"`\n\t\tMyPlugin runtime.Object `json:\"myPlugin\"`\n\t}\n\n\ttype PluginA struct {\n\t\tAOption string `json:\"aOption\"`\n\t}\n\n// External package:\n\n\ttype MyAPIObject struct {\n\t\truntime.TypeMeta `json:\"\"`\n\t\tMyPlugin runtime.RawExtension `json:\"myPlugin\"`\n\t}\n\n\ttype PluginA struct {\n\t\tAOption string `json:\"aOption\"`\n\t}\n\n// On the wire, the JSON will look something like this:\n\n\t{\n\t\t\"kind\":\"MyAPIObject\",\n\t\t\"apiVersion\":\"v1\",\n\t\t\"myPlugin\": {\n\t\t\t\"kind\":\"PluginA\",\n\t\t\t\"aOption\":\"foo\",\n\t\t},\n\t}\n\nSo what happens? Decode first uses json or yaml to unmarshal the serialized data into your external MyAPIObject. That causes the raw JSON to be stored, but not unpacked. The next step is to copy (using pkg/conversion) into the internal struct. The runtime package's DefaultScheme has conversion functions installed which will unpack the JSON stored in RawExtension, turning it into the correct object type, and storing it in the Object. (TODO: In the case where the object is of an unknown type, a runtime.Unknown object will be created and stored.)",
       "type": "object"
     },
     "io.k8s.apimachinery.pkg.version.Info": {

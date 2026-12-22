@@ -108,6 +108,16 @@ type CustomizationRules struct {
 	// +optional
 	ComponentResource *ComponentResourceRequirement `json:"componentResource,omitempty"`
 
+	// PodSelector describes the rules for Karmada to discover the label selector
+	// that identifies the Pods derived from the resource.
+	// It is intended for CRD resources with a single pod template whose replicas
+	// are discovered by ReplicaResource.
+	// It is usually not needed for Kubernetes native resources (e.g. Deployment)
+	// as Karmada knows how to discover it. If set, the built-in rule is ignored.
+	// This will only be used when the feature gate 'PriorityBasedPreemptiveScheduling' is enabled.
+	// +optional
+	PodSelector *PodSelectorInterpretation `json:"podSelector,omitempty"`
+
 	// ReplicaRevision describes the rules for Karmada to revise the resource's replica.
 	// It would be useful for those CRD resources that declare workload types like
 	// Deployment.
@@ -254,6 +264,36 @@ type ComponentResourceRequirement struct {
 	//
 	// The function expects one return value:
 	//   - components: the resource requirements for each component.
+	// The returned value will be set into a ResourceBinding or ClusterResourceBinding.
+	// +required
+	LuaScript string `json:"luaScript"`
+}
+
+// PodSelectorInterpretation holds the scripts for discovering the label selector that
+// identifies the Pods derived from a resource with a single pod template.
+type PodSelectorInterpretation struct {
+	// LuaScript holds the Lua script that is used to discover the label selector of the Pods.
+	//
+	// The script should implement a function as follows:
+	//
+	// ```
+	//   luaScript: >
+	//       function GetPodSelector(desiredObj)
+	//           return desiredObj.spec.selector
+	//       end
+	// ```
+	//
+	// The content of the LuaScript needs to be a whole function including both
+	// declaration and implementation.
+	//
+	// The parameters will be supplied by the system:
+	//   - desiredObj: the object represents the configuration to be applied
+	//       to the member cluster.
+	//
+	// The function expects one return value:
+	//   - podSelector: a label selector(same schema as metav1.LabelSelector) that
+	//       identifies the Pods derived from the resource. Return nil if the
+	//       Pods can not be identified.
 	// The returned value will be set into a ResourceBinding or ClusterResourceBinding.
 	// +required
 	LuaScript string `json:"luaScript"`

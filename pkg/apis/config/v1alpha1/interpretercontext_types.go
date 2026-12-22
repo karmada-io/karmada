@@ -128,6 +128,12 @@ type ResourceInterpreterResponse struct {
 	// +optional
 	Components []workv1alpha2.Component `json:"components,omitempty"`
 
+	// PodSelector is the label selector that identifies the Pods derived from the object.
+	// It is only read when InterpreterOperation is InterpreterOperationInterpretPodSelector.
+	// A webhook that can not identify the Pods should leave it unset.
+	// +optional
+	PodSelector *metav1.LabelSelector `json:"podSelector,omitempty"`
+
 	// Dependencies represents the reference of dependencies object.
 	// Required if InterpreterOperation is InterpreterOperationInterpretDependency.
 	// +optional

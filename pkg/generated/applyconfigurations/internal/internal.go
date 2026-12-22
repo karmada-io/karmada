@@ -522,6 +522,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: healthInterpretation
       type:
         namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.HealthInterpretation
+    - name: podSelector
+      type:
+        namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation
     - name: replicaResource
       type:
         namedType: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.ReplicaResourceRequirement
@@ -563,6 +566,13 @@ var schemaYAML = typed.YAMLObject(`types:
         scalar: string
       default: ""
 - name: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.LocalValueRetention
+  map:
+    fields:
+    - name: luaScript
+      type:
+        scalar: string
+      default: ""
+- name: com.github.karmada-io.karmada.pkg.apis.config.v1alpha1.PodSelectorInterpretation
   map:
     fields:
     - name: luaScript
@@ -2222,6 +2232,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: placement
       type:
         namedType: com.github.karmada-io.karmada.pkg.apis.policy.v1alpha1.Placement
+    - name: podSelector
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector
     - name: preserveResourcesOnDeletion
       type:
         scalar: boolean
@@ -2286,6 +2299,9 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.karmada-io.karmada.pkg.apis.work.v1alpha2.SchedulePriority
   map:
     fields:
+    - name: preemptionPolicy
+      type:
+        scalar: string
     - name: priority
       type:
         scalar: numeric
@@ -2483,6 +2499,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: message
       type:
         scalar: string
+    - name: observedGeneration
+      type:
+        scalar: numeric
     - name: reason
       type:
         scalar: string

@@ -20,6 +20,9 @@ import (
 	"context"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 )
@@ -87,6 +90,10 @@ type ComponentSetEstimationRequest struct {
 	// to avoid over-commitment during back-to-back scheduling cycles.
 	// +optional
 	AssumedWorkloads map[string][]AssumedWorkload
+	// ScheduledClusters represents the clusters that the workload has already been scheduled to.
+	// In scale-up scenarios, we only need to consider the components that have not yet been assigned.
+	// +optional
+	ScheduledClusters []workv1alpha2.TargetCluster
 }
 
 // ComponentSetEstimationResponse represents how many complete component sets a cluster can accommodate.
@@ -95,6 +102,36 @@ type ComponentSetEstimationResponse struct {
 	Name string
 	// Sets is the maximum number of complete component sets that can be scheduled on the cluster.
 	Sets int32
+}
+
+// VictimSelectionRequest asks an estimator to select victims in one target cluster.
+type VictimSelectionRequest struct {
+	// Cluster is the target cluster name.
+	Cluster string
+	// PreemptorNamespace is the namespace of the workload being scheduled.
+	PreemptorNamespace string
+	// PreemptorComponents describes one complete workload set. Single-template
+	// workloads are represented by one component.
+	PreemptorComponents []workv1alpha2.Component
+	// Candidates contains eligible victim bindings in the caller's order.
+	// The client preserves this order for the estimator's reprieve loop.
+	Candidates []VictimCandidate
+}
+
+// VictimCandidate identifies a binding and the selectors used to find its Pods.
+type VictimCandidate struct {
+	Binding types.NamespacedName
+	// PodSelectors are ORed within the binding namespace.
+	PodSelectors []metav1.LabelSelector
+}
+
+// VictimSelectionResponse reports whether the preemptor can fit in the cluster.
+type VictimSelectionResponse struct {
+	// Feasible may be true with no selected victims when eviction is unnecessary.
+	Feasible bool
+	// SelectedVictims identifies candidate bindings to evict, in response order.
+	// It is empty when Feasible is false.
+	SelectedVictims []types.NamespacedName
 }
 
 // UnschedulableReplicaEstimator is an estimator which estimates the unschedulable replicas which belong to a specified workload.
