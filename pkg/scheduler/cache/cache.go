@@ -79,6 +79,9 @@ type Cache interface {
 	// This cache stores these "assigning" bindings to provide the scheduler with a more accurate and
 	// immediate view of the intended state, enabling more precise decision-making during subsequent scheduling cycles.
 	AssigningResourceBindings() *AssigningResourceBindingCache
+
+	// PreemptionClaims returns the in-memory store of active preemption claims.
+	PreemptionClaims() *PreemptionClaimStore
 }
 
 type schedulerCache struct {
@@ -86,6 +89,7 @@ type schedulerCache struct {
 	resourceBindingIndexer cache.Indexer
 
 	assigningResourceBindings *AssigningResourceBindingCache
+	preemptionClaims          *PreemptionClaimStore
 }
 
 // Check if our schedulerCache implements necessary interface
@@ -104,6 +108,7 @@ func NewCache(clusterLister clusterlister.ClusterLister, resourceBindingIndexer 
 			assumptions: make(map[string]*BindingAssumption),
 			ttl:         assumptionTTL,
 		},
+		preemptionClaims: NewPreemptionClaimStore(nil),
 	}
 }
 
@@ -146,6 +151,11 @@ func (c *schedulerCache) ResourceBindingIndexer() cache.Indexer {
 // AssigningResourceBindings returns the cache of ResourceBindings that are in the "assigning" state.
 func (c *schedulerCache) AssigningResourceBindings() *AssigningResourceBindingCache {
 	return c.assigningResourceBindings
+}
+
+// PreemptionClaims returns the in-memory store of active preemption claims.
+func (c *schedulerCache) PreemptionClaims() *PreemptionClaimStore {
+	return c.preemptionClaims
 }
 
 // AssigningResourceBindingCache acts as a temporary buffer for ResourceBindings that have new scheduling
