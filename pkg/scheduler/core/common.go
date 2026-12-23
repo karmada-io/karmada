@@ -31,12 +31,25 @@ import (
 )
 
 // SelectClusters selects clusters based on the placement and resource binding spec.
-func SelectClusters(clustersScore framework.ClusterScoreList, placement *policyv1alpha1.Placement, spec *workv1alpha2.ResourceBindingSpec, status *workv1alpha2.ResourceBindingStatus, assigningCache *schedulercache.AssigningResourceBindingCache) ([]spreadconstraint.ClusterDetailInfo, error) {
+func SelectClusters(clustersScore framework.ClusterScoreList, placement *policyv1alpha1.Placement, spec *workv1alpha2.ResourceBindingSpec, status *workv1alpha2.ResourceBindingStatus, schedulerCache schedulercache.Cache) ([]spreadconstraint.ClusterDetailInfo, error) {
 	startTime := time.Now()
 	defer metrics.ScheduleStep(metrics.ScheduleStepSelect, startTime)
 
+	if schedulerCache == nil {
+		return nil, fmt.Errorf("schedulerCache cannot be nil")
+	}
+
 	calAvailableReplicasFunc := func(clusters []*clusterv1alpha1.Cluster, spec *workv1alpha2.ResourceBindingSpec) []workv1alpha2.TargetCluster {
-		return calAvailableReplicas(clusters, spec, assigningCache)
+		result := calAvailableReplicas(clusters, spec, schedulerCache.AssigningResourceBindings())
+		// Deduct preemption claims after estimation rather than pre-deducting in estimators
+		// like assigningCache. This keeps Phase 1 simple without estimator API changes,
+		// though post-estimation replica deduction has lower accuracy and can easily over-
+		// or under-deduct. This is acceptable during the short preemption window, and we
+		// will revisit this to explore a more accurate estimation approach.
+		if features.PriorityBasedPreemptiveSchedulingEnabled() {
+			return deductPreemptionClaims(result, spec, schedulerCache.PreemptionClaims())
+		}
+		return result
 	}
 	groupClustersInfo := spreadconstraint.GroupClustersWithScore(clustersScore, placement, spec, status, calAvailableReplicasFunc)
 	if features.FeatureGate.Enabled(features.MultiplePodTemplatesScheduling) && isMultiTemplateSchedulingApplicable(spec) {

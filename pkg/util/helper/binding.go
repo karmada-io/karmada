@@ -545,7 +545,7 @@ func CalculateResourceUsage(rb *workv1alpha2.ResourceBinding) corev1.ResourceLis
 			return corev1.ResourceList{}
 		}
 
-		resourceRequestPerSet := aggregateComponentResources(rb.Spec.Components)
+		resourceRequestPerSet := AggregateComponentResources(rb.Spec.Components)
 
 		for resourceName, quantityPerCluster := range resourceRequestPerSet {
 			if quantityPerCluster.IsZero() {
@@ -589,7 +589,8 @@ func CalculateResourceUsage(rb *workv1alpha2.ResourceBinding) corev1.ResourceLis
 	return usage
 }
 
-func aggregateComponentResources(components []workv1alpha2.Component) corev1.ResourceList {
+// AggregateComponentResources aggregates the total resource requests across all components.
+func AggregateComponentResources(components []workv1alpha2.Component) corev1.ResourceList {
 	aggregatedResources := corev1.ResourceList{}
 	for _, component := range components {
 		if component.ReplicaRequirements == nil || len(component.ReplicaRequirements.ResourceRequest) == 0 {

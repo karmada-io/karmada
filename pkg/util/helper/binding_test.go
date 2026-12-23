@@ -1711,7 +1711,7 @@ func TestAggregateComponentResources(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := aggregateComponentResources(tt.components)
+			result := AggregateComponentResources(tt.components)
 			compareResourceLists(t, tt.expected, result)
 		})
 	}
