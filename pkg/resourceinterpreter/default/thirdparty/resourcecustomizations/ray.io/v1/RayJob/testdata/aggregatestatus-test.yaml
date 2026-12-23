@@ -304,3 +304,83 @@ output:
       jobDeploymentStatus: Retrying
       reason: PreviousAttemptFailed
       message: "Retrying after previous failure"
+---
+name: "RayJob complete in one cluster and running in another"
+description: "The aggregated job is not complete until every cluster is"
+desiredObj:
+  apiVersion: ray.io/v1
+  kind: RayJob
+  metadata:
+    name: partly-complete
+    namespace: default
+statusItems:
+  - clusterName: member1
+    status:
+      jobStatus: SUCCEEDED
+      jobDeploymentStatus: Complete
+  - clusterName: member2
+    status:
+      jobStatus: RUNNING
+      jobDeploymentStatus: Running
+operation: AggregateStatus
+output:
+  aggregatedStatus:
+    apiVersion: ray.io/v1
+    kind: RayJob
+    metadata:
+      name: partly-complete
+      namespace: default
+    status:
+      jobStatus: RUNNING
+      jobDeploymentStatus: Running
+---
+name: "RayJob complete in one cluster and initializing in another"
+description: "A cluster without a jobStatus also keeps the job from being complete"
+desiredObj:
+  apiVersion: ray.io/v1
+  kind: RayJob
+  metadata:
+    name: partly-complete
+    namespace: default
+statusItems:
+  - clusterName: member1
+    status:
+      jobStatus: SUCCEEDED
+      jobDeploymentStatus: Complete
+  - clusterName: member2
+    status:
+      jobDeploymentStatus: Initializing
+operation: AggregateStatus
+output:
+  aggregatedStatus:
+    apiVersion: ray.io/v1
+    kind: RayJob
+    metadata:
+      name: partly-complete
+      namespace: default
+    status:
+      jobDeploymentStatus: Initializing
+---
+name: "RayJob complete in one cluster and without a status in another"
+description: "A cluster that has not reported yet keeps the job from being complete"
+desiredObj:
+  apiVersion: ray.io/v1
+  kind: RayJob
+  metadata:
+    name: partly-complete
+    namespace: default
+statusItems:
+  - clusterName: member1
+    status:
+      jobStatus: SUCCEEDED
+      jobDeploymentStatus: Complete
+      message: "Job finished successfully."
+  - clusterName: member2
+operation: AggregateStatus
+output:
+  aggregatedStatus:
+    apiVersion: ray.io/v1
+    kind: RayJob
+    metadata:
+      name: partly-complete
+      namespace: default
