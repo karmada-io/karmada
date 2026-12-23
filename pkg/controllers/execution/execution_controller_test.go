@@ -513,12 +513,14 @@ func TestController_getEventHandlerIsMemoized(t *testing.T) {
 type stubObjectWatcher struct {
 	versionRecord string
 	recordExists  bool
+	updateCalled  bool
 }
 
 func (s *stubObjectWatcher) Create(_ context.Context, _ string, _ *unstructured.Unstructured) error {
 	return nil
 }
 func (s *stubObjectWatcher) Update(_ context.Context, _ string, _, _ *unstructured.Unstructured) (objectwatcher.OperationResult, error) {
+	s.updateCalled = true
 	return objectwatcher.OperationResultNone, nil
 }
 func (s *stubObjectWatcher) Delete(_ context.Context, _ string, _ *unstructured.Unstructured) error {
@@ -865,4 +867,40 @@ func TestController_onDelete(t *testing.T) {
 		c.onDelete(toolscache.DeletedFinalStateUnknown{Key: "k", Obj: nil})
 		assert.Equal(t, 0, len(ch))
 	})
+}
+
+func TestTryCreateOrUpdateWorkloadDoesNotUpdateTerminatingObject(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	terminatingPod := testhelper.NewPod(podNamespace, podName)
+	terminatingPod.SetFinalizers([]string{"test-finalizer"})
+	now := metav1.Now()
+	terminatingPod.SetDeletionTimestamp(&now)
+
+	dynamicClientSet := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, terminatingPod)
+	informerManager := genericmanager.NewMultiClusterInformerManager(ctx, fedinformer.StripUnusedFields)
+	informerManager.ForCluster(clusterName, dynamicClientSet, 0).Lister(corev1.SchemeGroupVersion.WithResource("pods"))
+	informerManager.Start(clusterName)
+	informerManager.WaitForCacheSync(clusterName)
+
+	restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	restMapper.Add(corev1.SchemeGroupVersion.WithKind("Pod"), meta.RESTScopeNamespace)
+
+	watcher := &stubObjectWatcher{}
+	controller := &Controller{
+		InformerManager: informerManager,
+		RESTMapper:      restMapper,
+		ObjectWatcher:   watcher,
+	}
+	desiredPod := newManagedUnstructuredPod("", map[string]any{
+		"containers": []any{
+			map[string]any{"name": "nginx", "image": "nginx:1.27"},
+		},
+	}, nil)
+
+	err := controller.tryCreateOrUpdateWorkload(ctx, clusterName, desiredPod)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "is being deleted in cluster")
+	assert.False(t, watcher.updateCalled, "the terminating member object must not be updated")
 }
