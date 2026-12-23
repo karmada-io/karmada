@@ -358,7 +358,9 @@ func patchVolumeForStatefulSet(sts *appsv1.StatefulSet, volume *operatorv1alpha1
 		sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{
 			{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: constants.EtcdDataVolumeName,
+					Name:        constants.EtcdDataVolumeName,
+					Labels:      volume.VolumeClaim.Labels,
+					Annotations: volume.VolumeClaim.Annotations,
 				},
 				Spec: volume.VolumeClaim.Spec,
 			},
