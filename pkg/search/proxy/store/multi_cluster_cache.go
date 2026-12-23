@@ -216,6 +216,14 @@ func (c *MultiClusterCache) List(ctx context.Context, gvr schema.GroupVersionRes
 
 	clusters := c.getClusterNames()
 	sort.Strings(clusters)
+	if requestCluster != "" {
+		// The cluster in the continue token may have been removed since the previous page was served.
+		// Clusters are listed in sorted order, so resume from the first cluster after it, from the start.
+		if idx := sort.SearchStrings(clusters, requestCluster); idx < len(clusters) && clusters[idx] != requestCluster {
+			requestCluster = clusters[idx]
+			options.Continue = ""
+		}
+	}
 	responseResourceVersion := requestResourceVersion.clone()
 	responseContinue := multiClusterContinue{}
 

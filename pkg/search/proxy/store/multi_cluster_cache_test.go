@@ -682,6 +682,47 @@ func TestMultiClusterCache_List(t *testing.T) {
 				errAssert:       noError,
 			},
 		},
+		{
+			name: "list continues from a cluster that has been removed",
+			resources: map[string]map[schema.GroupVersionResource]*MultiNamespace{
+				cluster1.Name: resourceSet(podGVR),
+				cluster2.Name: resourceSet(podGVR),
+			},
+			args: args{
+				ctx: request.WithNamespace(context.TODO(), metav1.NamespaceDefault),
+				gvr: podGVR,
+				options: &metainternalversion.ListOptions{
+					Limit:    10,
+					Continue: (&multiClusterContinue{Cluster: "cluster0", Continue: "xxx"}).String(),
+				},
+			},
+			want: want{
+				resourceVersion: buildMultiClusterRV("cluster1", "6", "cluster2", "6"),
+				names:           sets.New[string]("pod11", "pod12", "pod13", "pod14", "pod15", "pod21", "pod22", "pod23", "pod24", "pod25"),
+				errAssert:       noError,
+			},
+		},
+		{
+			name: "list continues after a removed cluster, skipping clusters already listed",
+			resources: map[string]map[schema.GroupVersionResource]*MultiNamespace{
+				cluster1.Name: resourceSet(podGVR),
+				cluster2.Name: resourceSet(podGVR),
+			},
+			args: args{
+				ctx: request.WithNamespace(context.TODO(), metav1.NamespaceDefault),
+				gvr: podGVR,
+				options: &metainternalversion.ListOptions{
+					Limit: 10,
+					// cluster1 was served on an earlier page, so the token already carries its resourceVersion.
+					Continue: (&multiClusterContinue{RV: buildMultiClusterRV("cluster1", "6"), Cluster: "cluster1-removed"}).String(),
+				},
+			},
+			want: want{
+				resourceVersion: buildMultiClusterRV("cluster1", "6", "cluster2", "6"),
+				names:           sets.New[string]("pod21", "pod22", "pod23", "pod24", "pod25"),
+				errAssert:       noError,
+			},
+		},
 		// TODO: add case for limit option. But fakeClient doesn't support it.
 	}
 	for _, tt := range tests {
