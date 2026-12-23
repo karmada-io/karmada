@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -48,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
+	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/events"
 	"github.com/karmada-io/karmada/pkg/features"
@@ -758,7 +761,7 @@ func buildAttachedBinding(independentBinding *workv1alpha2.ResourceBinding, obje
 	result = append(result, workv1alpha2.BindingSnapshot{
 		Namespace: independentBinding.Namespace,
 		Name:      independentBinding.Name,
-		Clusters:  independentBinding.Spec.Clusters,
+		Clusters:  clustersRequiringDependencies(independentBinding.Spec),
 	})
 
 	return &workv1alpha2.ResourceBinding{
@@ -785,6 +788,21 @@ func buildAttachedBinding(independentBinding *workv1alpha2.ResourceBinding, obje
 			ConflictResolution:          independentBinding.Spec.ConflictResolution,
 		},
 	}
+}
+
+// clustersRequiringDependencies returns the scheduled clusters plus the clusters that still keep the resource
+// because of graceful eviction tasks, following the same rule as helper.ObtainBindingSpecExistingClusters.
+func clustersRequiringDependencies(bindingSpec workv1alpha2.ResourceBindingSpec) []workv1alpha2.TargetCluster {
+	clusters := slices.Clone(bindingSpec.Clusters)
+	clusterNames := util.ConvertToClusterNames(bindingSpec.Clusters)
+	for _, task := range bindingSpec.GracefulEvictionTasks {
+		if task.PurgeMode == policyv1alpha1.PurgeModeDirectly || clusterNames.Has(task.FromCluster) {
+			continue
+		}
+		clusterNames.Insert(task.FromCluster)
+		clusters = append(clusters, workv1alpha2.TargetCluster{Name: task.FromCluster, Replicas: ptr.Deref(task.Replicas, 0)})
+	}
+	return clusters
 }
 
 func mergeBindingSnapshot(existSnapshot, newSnapshot []workv1alpha2.BindingSnapshot) []workv1alpha2.BindingSnapshot {
