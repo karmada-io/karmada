@@ -167,7 +167,8 @@ func Run(ctx context.Context, opts *options.Options) error {
 
 	controlPlaneRestConfig, err := controllerruntime.GetConfig()
 	if err != nil {
-		panic(err)
+		klog.Errorf("Failed to get control plane rest config: %v", err)
+		return err
 	}
 	controlPlaneRestConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(opts.KubeAPIQPS, opts.KubeAPIBurst)
 	controllerManager, err := controllerruntime.NewManager(controlPlaneRestConfig, controllerruntime.Options{
