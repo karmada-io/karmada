@@ -19,6 +19,7 @@ package spreadconstraint
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
@@ -377,18 +378,45 @@ func (info *GroupClustersInfo) generateClustersInfo(clustersScore framework.Clus
 	})
 }
 
+// normalizedClusterZones returns the cluster's zones sorted and deduplicated.
+// It falls back to the deprecated singular Zone field for older objects.
+func normalizedClusterZones(cluster *clusterv1alpha1.Cluster) []string {
+	zones := cluster.Spec.Zones
+	if len(zones) == 0 && cluster.Spec.Zone != "" {
+		zones = []string{cluster.Spec.Zone}
+	}
+	if len(zones) == 0 {
+		return nil
+	}
+
+	normalized := slices.Clone(zones)
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
 func (info *GroupClustersInfo) generateZoneInfo(spreadConstraints []policyv1alpha1.SpreadConstraint, rbSpec *workv1alpha2.ResourceBindingSpec) {
 	if !IsSpreadConstraintExisted(spreadConstraints, policyv1alpha1.SpreadByFieldZone) {
 		return
 	}
 
 	for _, clusterInfo := range info.Clusters {
-		zones := clusterInfo.Cluster.Spec.Zones
+		zones := normalizedClusterZones(clusterInfo.Cluster)
 		if len(zones) == 0 {
 			continue
 		}
 
-		for _, zone := range zones {
+		// A cluster can span multiple zones, but its available replicas are shared
+		// across those zones. Split them instead of counting the full capacity in
+		// every zone.
+		replicasPerZone := clusterInfo.AvailableReplicas / int64(len(zones))
+		remainder := clusterInfo.AvailableReplicas % int64(len(zones))
+		for index, zone := range zones {
+			zoneClusterInfo := clusterInfo
+			zoneClusterInfo.AvailableReplicas = replicasPerZone
+			if int64(index) < remainder {
+				zoneClusterInfo.AvailableReplicas++
+			}
+
 			zoneInfo, ok := info.Zones[zone]
 			if !ok {
 				zoneInfo = ZoneInfo{
@@ -396,8 +424,8 @@ func (info *GroupClustersInfo) generateZoneInfo(spreadConstraints []policyv1alph
 					Clusters: make([]ClusterDetailInfo, 0),
 				}
 			}
-			zoneInfo.Clusters = append(zoneInfo.Clusters, clusterInfo)
-			zoneInfo.AvailableReplicas += clusterInfo.AvailableReplicas
+			zoneInfo.Clusters = append(zoneInfo.Clusters, zoneClusterInfo)
+			zoneInfo.AvailableReplicas += zoneClusterInfo.AvailableReplicas
 			info.Zones[zone] = zoneInfo
 		}
 	}
@@ -410,6 +438,12 @@ func (info *GroupClustersInfo) generateZoneInfo(spreadConstraints []policyv1alph
 	}
 
 	for zone, zoneInfo := range info.Zones {
+		sortClusters(zoneInfo.Clusters, func(i *ClusterDetailInfo, j *ClusterDetailInfo) *bool {
+			if i.AvailableReplicas != j.AvailableReplicas {
+				return new(i.AvailableReplicas > j.AvailableReplicas)
+			}
+			return nil
+		})
 		zoneInfo.Score = info.calcGroupScore(zoneInfo.Clusters, rbSpec, minGroups)
 		info.Zones[zone] = zoneInfo
 	}
@@ -435,8 +469,8 @@ func (info *GroupClustersInfo) generateRegionInfo(spreadConstraints []policyv1al
 			}
 		}
 
-		if clusterInfo.Cluster.Spec.Zone != "" {
-			regionInfo.Zones[clusterInfo.Cluster.Spec.Zone] = struct{}{}
+		for _, zone := range normalizedClusterZones(clusterInfo.Cluster) {
+			regionInfo.Zones[zone] = struct{}{}
 		}
 		regionInfo.Clusters = append(regionInfo.Clusters, clusterInfo)
 		regionInfo.AvailableReplicas += clusterInfo.AvailableReplicas
@@ -477,8 +511,8 @@ func (info *GroupClustersInfo) generateProviderInfo(spreadConstraints []policyv1
 			}
 		}
 
-		if clusterInfo.Cluster.Spec.Zone != "" {
-			providerInfo.Zones[clusterInfo.Cluster.Spec.Zone] = struct{}{}
+		for _, zone := range normalizedClusterZones(clusterInfo.Cluster) {
+			providerInfo.Zones[zone] = struct{}{}
 		}
 
 		if clusterInfo.Cluster.Spec.Region != "" {
