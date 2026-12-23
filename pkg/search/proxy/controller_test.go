@@ -381,6 +381,38 @@ func TestController_reconcile(t *testing.T) {
 	}
 }
 
+func TestController_mergeResourcesByClusters(t *testing.T) {
+	podGVR := proxytest.PodGVR
+	newMultiNs := func(namespaces ...string) *store.MultiNamespace {
+		multiNs := store.NewMultiNamespace()
+		for _, ns := range namespaces {
+			multiNs.Add(ns)
+		}
+		return multiNs
+	}
+	ctl := &Controller{restMapper: proxytest.RestMapper}
+	cluster1, cluster2 := newCluster("cluster1"), newCluster("cluster2")
+
+	// rr1 registers pods in ns1 for cluster1 and cluster2, rr2 registers pods in ns2 for cluster1 only.
+	rr1Resources := map[schema.GroupVersionResource]*store.MultiNamespace{podGVR: newMultiNs("ns1")}
+	rr2Resources := map[schema.GroupVersionResource]*store.MultiNamespace{podGVR: newMultiNs("ns2")}
+
+	resourcesByClusters := map[string]map[schema.GroupVersionResource]*store.MultiNamespace{}
+	ctl.mergeResourcesByClusters(resourcesByClusters, cluster1, rr1Resources)
+	ctl.mergeResourcesByClusters(resourcesByClusters, cluster2, rr1Resources)
+	ctl.mergeResourcesByClusters(resourcesByClusters, cluster1, rr2Resources)
+
+	if got, want := resourcesByClusters["cluster1"][podGVR], newMultiNs("ns1", "ns2"); !got.Equal(want) {
+		t.Errorf("cluster1 pods namespaces: got %#v, want %#v", got, want)
+	}
+	if got, want := resourcesByClusters["cluster2"][podGVR], newMultiNs("ns1"); !got.Equal(want) {
+		t.Errorf("cluster2 pods namespaces: got %#v, want %#v", got, want)
+	}
+	if got, want := rr1Resources[podGVR], newMultiNs("ns1"); !got.Equal(want) {
+		t.Errorf("rr1 namespaces were modified: got %#v, want %#v", got, want)
+	}
+}
+
 type mockPlugin struct {
 	TheOrder         int
 	IsSupportRequest bool
