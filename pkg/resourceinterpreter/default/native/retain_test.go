@@ -298,6 +298,22 @@ func Test_retainPersistentVolumeClaimFields(t *testing.T) {
 		})
 		return ret
 	}
+	createPVCWithClass := func(volumeName string, storageClassName *string) *unstructured.Unstructured {
+		ret, _ := helper.ToUnstructured(&corev1.PersistentVolumeClaim{
+			TypeMeta: metav1.TypeMeta{
+				Kind:       "PersistentVolumeClaim",
+				APIVersion: corev1.SchemeGroupVersion.String(),
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "pvc",
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				VolumeName:       volumeName,
+				StorageClassName: storageClassName,
+			},
+		})
+		return ret
+	}
 	type args struct {
 		desired  *unstructured.Unstructured
 		observed *unstructured.Unstructured
@@ -314,6 +330,50 @@ func Test_retainPersistentVolumeClaimFields(t *testing.T) {
 				observed: createPVC("observed-volume-name"),
 			},
 			want: createPVC("observed-volume-name"),
+		},
+		{
+			name: "retain observed storage class name when desired does not set it",
+			args: args{
+				desired:  createPVCWithClass("", nil),
+				observed: createPVCWithClass("observed-volume-name", new("standard")),
+			},
+			want: createPVCWithClass("observed-volume-name", new("standard")),
+		},
+		{
+			name: "retain observed storage class name when desired sets it to null",
+			args: args{
+				desired: func() *unstructured.Unstructured {
+					pvc := createPVCWithClass("", nil)
+					_ = unstructured.SetNestedField(pvc.Object, nil, "spec", "storageClassName")
+					return pvc
+				}(),
+				observed: createPVCWithClass("", new("standard")),
+			},
+			want: createPVCWithClass("", new("standard")),
+		},
+		{
+			name: "keep desired storage class name when desired sets it",
+			args: args{
+				desired:  createPVCWithClass("", new("fast")),
+				observed: createPVCWithClass("", new("standard")),
+			},
+			want: createPVCWithClass("", new("fast")),
+		},
+		{
+			name: "keep explicitly empty desired storage class name",
+			args: args{
+				desired:  createPVCWithClass("", new("")),
+				observed: createPVCWithClass("", new("")),
+			},
+			want: createPVCWithClass("", new("")),
+		},
+		{
+			name: "no storage class name on either side",
+			args: args{
+				desired:  createPVCWithClass("", nil),
+				observed: createPVCWithClass("", nil),
+			},
+			want: createPVCWithClass("", nil),
 		},
 	}
 	for _, tt := range tests {
