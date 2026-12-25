@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -192,6 +193,111 @@ func TestValidatingAdmission_Handle(t *testing.T) {
 				},
 			},
 			want: admission.Denied("spec.resourceSelectors[0].namespace: Invalid value: \"ns-2\": namespace of resource selector must be the same as the namespace of the policy"),
+		},
+		{
+			// A policy stored before label selectors were validated must still be deletable:
+			// removing its finalizer is an update that keeps the invalid label selector unchanged.
+			name: "Handle_DeletingPolicyWithPreexistingInvalidLabelSelector_AllowsAdmission",
+			decoder: &fakeValidationDecoder{
+				obj: &policyv1alpha1.PropagationPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "test-policy",
+						Labels:            map[string]string{policyv1alpha1.PropagationPolicyPermanentIDLabel: "id"},
+						DeletionTimestamp: &metav1.Time{Time: time.Now()},
+					},
+					Spec: policyv1alpha1.PropagationSpec{
+						ResourceSelectors: []policyv1alpha1.ResourceSelector{{
+							APIVersion: "apps/v1",
+							Kind:       "Deployment",
+							Namespace:  "default",
+							LabelSelector: &metav1.LabelSelector{
+								MatchExpressions: []metav1.LabelSelectorRequirement{
+									{Key: "app", Operator: "in", Values: []string{"nginx"}},
+								},
+							},
+						}},
+					},
+				},
+			},
+			req: admission.Request{
+				AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation: admissionv1.Update,
+					Namespace: "default",
+					OldObject: runtime.RawExtension{
+						Object: &policyv1alpha1.PropagationPolicy{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:              "test-policy",
+								Labels:            map[string]string{policyv1alpha1.PropagationPolicyPermanentIDLabel: "id"},
+								DeletionTimestamp: &metav1.Time{Time: time.Now()},
+								Finalizers:        []string{"karmada.io/test-finalizer"},
+							},
+							Spec: policyv1alpha1.PropagationSpec{
+								ResourceSelectors: []policyv1alpha1.ResourceSelector{{
+									APIVersion: "apps/v1",
+									Kind:       "Deployment",
+									Namespace:  "default",
+									LabelSelector: &metav1.LabelSelector{
+										MatchExpressions: []metav1.LabelSelectorRequirement{
+											{Key: "app", Operator: "in", Values: []string{"nginx"}},
+										},
+									},
+								}},
+							},
+						},
+					},
+				},
+			},
+			want: admission.Allowed(""),
+		},
+		{
+			name: "Handle_UpdateIntroducesInvalidLabelSelector_DeniesAdmission",
+			decoder: &fakeValidationDecoder{
+				obj: &policyv1alpha1.PropagationPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "test-policy",
+						Labels: map[string]string{policyv1alpha1.PropagationPolicyPermanentIDLabel: "id"},
+					},
+					Spec: policyv1alpha1.PropagationSpec{
+						ResourceSelectors: []policyv1alpha1.ResourceSelector{{
+							APIVersion: "apps/v1",
+							Kind:       "Deployment",
+							Namespace:  "default",
+							LabelSelector: &metav1.LabelSelector{
+								MatchExpressions: []metav1.LabelSelectorRequirement{
+									{Key: "app", Operator: "in", Values: []string{"nginx"}},
+								},
+							},
+						}},
+					},
+				},
+			},
+			req: admission.Request{
+				AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation: admissionv1.Update,
+					Namespace: "default",
+					OldObject: runtime.RawExtension{
+						Object: &policyv1alpha1.PropagationPolicy{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:   "test-policy",
+								Labels: map[string]string{policyv1alpha1.PropagationPolicyPermanentIDLabel: "id"},
+							},
+							Spec: policyv1alpha1.PropagationSpec{
+								ResourceSelectors: []policyv1alpha1.ResourceSelector{{
+									APIVersion: "apps/v1",
+									Kind:       "Deployment",
+									Namespace:  "default",
+									LabelSelector: &metav1.LabelSelector{
+										MatchExpressions: []metav1.LabelSelectorRequirement{
+											{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"nginx"}},
+										},
+									},
+								}},
+							},
+						},
+					},
+				},
+			},
+			want: admission.Denied("spec.resourceSelectors[0].labelSelector.matchExpressions[0].operator: Invalid value: \"in\": not a valid selector operator"),
 		},
 	}
 
