@@ -18,7 +18,10 @@ package native
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -27,6 +30,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -602,6 +606,10 @@ func aggregatePersistentVolumeClaimStatus(object *unstructured.Unstructured, agg
 	return helper.ToUnstructured(pvc)
 }
 
+// aggregatePodDisruptionBudgetStatus sums the member counters and collects
+// DisruptedPods under "<cluster>/<pod>" keys. It merges the member
+// DisruptionAllowed conditions into at most one condition with
+// aggregateDisruptionAllowedCondition.
 func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggregatedStatusItems []workv1alpha2.AggregatedStatusItem) (*unstructured.Unstructured, error) {
 	pdb := &policyv1.PodDisruptionBudget{}
 	err := helper.ConvertToTypedObject(object, pdb)
@@ -612,8 +620,10 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 	newStatus := &policyv1.PodDisruptionBudgetStatus{
 		DisruptedPods: make(map[string]metav1.Time),
 	}
+	memberConditions := make(map[string]*metav1.Condition, len(aggregatedStatusItems))
 	for _, item := range aggregatedStatusItems {
 		if item.Status == nil {
+			memberConditions[item.ClusterName] = nil
 			continue
 		}
 
@@ -634,8 +644,20 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 		for podName, evictionTime := range temp.DisruptedPods {
 			newStatus.DisruptedPods[item.ClusterName+"/"+podName] = evictionTime
 		}
+		memberConditions[item.ClusterName] = meta.FindStatusCondition(temp.Conditions, policyv1.DisruptionAllowedCondition)
 	}
 
+	if condition := aggregateDisruptionAllowedCondition(memberConditions); condition != nil {
+		// Start from the existing condition so that lastTransitionTime only changes when the status flips.
+		if existing := meta.FindStatusCondition(pdb.Status.Conditions, policyv1.DisruptionAllowedCondition); existing != nil {
+			newStatus.Conditions = []metav1.Condition{*existing}
+		}
+		meta.SetStatusCondition(&newStatus.Conditions, *condition)
+	}
+
+	// Keep reflect.DeepEqual instead of equality.Semantic.DeepEqual, which treats
+	// nil and empty slices and maps as equal. That would return the input as is
+	// and preserve a raw shape such as conditions: [] with absent zero counters.
 	if reflect.DeepEqual(pdb.Status, *newStatus) {
 		klog.V(3).Infof("ignore update pdb(%s/%s) status as up to date", pdb.Namespace, pdb.Name)
 		return object, nil
@@ -643,6 +665,73 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 
 	pdb.Status = *newStatus
 	return helper.ToUnstructured(pdb)
+}
+
+// aggregateDisruptionAllowedCondition merges the DisruptionAllowed conditions
+// of member clusters into a single condition.
+// The first rule that matches wins:
+//  1. Any cluster reports False with a reason other than InsufficientPods,
+//     such as SyncFailed: False with that reason, as errors must not be hidden
+//     by other clusters.
+//  2. Any cluster has not reported the condition, or reports Unknown:
+//     no condition, as the overall state is not known yet.
+//  3. Any cluster reports True: True, as there is still budget in the
+//     federation.
+//  4. All clusters report False with InsufficientPods: False with InsufficientPods.
+//
+// The merged condition reflects the last reported state of the members that
+// have a Work. It does not prove that every scheduled member reported, or that
+// a report is fresh: Karmada does not tell the interpreter which members should
+// report, and the last report of a member that is not ready can stay.
+func aggregateDisruptionAllowedCondition(memberConditions map[string]*metav1.Condition) *metav1.Condition {
+	var failed, allowed, insufficient *metav1.Condition
+	var failedCluster string
+	failedCount := 0
+	notReported := false
+	// Iterate in cluster name order so that the reason and message are stable.
+	for _, cluster := range slices.Sorted(maps.Keys(memberConditions)) {
+		condition := memberConditions[cluster]
+		switch {
+		case condition == nil || condition.Status == metav1.ConditionUnknown:
+			notReported = true
+		case condition.Status == metav1.ConditionTrue:
+			if allowed == nil {
+				allowed = condition
+			}
+		case condition.Reason == policyv1.InsufficientPodsReason:
+			if insufficient == nil {
+				insufficient = condition
+			}
+		default:
+			if failed == nil {
+				failed, failedCluster = condition, cluster
+			}
+			failedCount++
+		}
+	}
+
+	aggregated := &metav1.Condition{Type: policyv1.DisruptionAllowedCondition}
+	switch {
+	case failed != nil:
+		aggregated.Status = metav1.ConditionFalse
+		aggregated.Reason = failed.Reason
+		// Only the first failed cluster is reported to keep the message short.
+		aggregated.Message = fmt.Sprintf("cluster(%s): %s", failedCluster, failed.Message)
+		if failedCount > 1 {
+			aggregated.Message = fmt.Sprintf("%d clusters failed, only the first one is shown: %s", failedCount, aggregated.Message)
+		}
+	case notReported:
+		return nil
+	case allowed != nil:
+		aggregated.Status = metav1.ConditionTrue
+		aggregated.Reason = allowed.Reason
+	case insufficient != nil:
+		aggregated.Status = metav1.ConditionFalse
+		aggregated.Reason = insufficient.Reason
+	default:
+		return nil
+	}
+	return aggregated
 }
 
 func aggregateHorizontalPodAutoscalerStatus(object *unstructured.Unstructured, aggregatedStatusItems []workv1alpha2.AggregatedStatusItem) (*unstructured.Unstructured, error) {
