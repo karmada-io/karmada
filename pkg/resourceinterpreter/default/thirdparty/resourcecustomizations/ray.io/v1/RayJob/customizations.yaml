@@ -114,26 +114,26 @@ spec:
           local reason = nil
           local message = nil
 
-          -- Priority for jobDeploymentStatus (worst state wins)
+          -- Priority for jobDeploymentStatus (worst state wins, "Complete" only when all clusters are complete)
           local deploymentStatusPriority = {
             [""] = 0,
-            ["Initializing"] = 1,
-            ["Waiting"] = 2,
-            ["Suspending"] = 3,
-            ["Suspended"] = 3,
-            ["Retrying"] = 4,
-            ["Running"] = 5,
-            ["Complete"] = 6,
+            ["Complete"] = 1,
+            ["Initializing"] = 2,
+            ["Waiting"] = 3,
+            ["Suspending"] = 4,
+            ["Suspended"] = 4,
+            ["Retrying"] = 5,
+            ["Running"] = 6,
             ["ValidationFailed"] = 7,
             ["Failed"] = 8,
           }
 
-          -- Priority for jobStatus (worst/most critical state wins)
+          -- Priority for jobStatus (worst/most critical state wins, "SUCCEEDED" only when all clusters succeeded)
           local jobStatusPriority = {
             [""] = 0,
-            ["PENDING"] = 1,
-            ["RUNNING"] = 2,
-            ["SUCCEEDED"] = 3,
+            ["SUCCEEDED"] = 1,
+            ["PENDING"] = 2,
+            ["RUNNING"] = 3,
             ["STOPPED"] = 4,
             ["FAILED"] = 5,
           }
@@ -142,6 +142,7 @@ spec:
           local worstDeploymentPriority = -1
           local worstJobStatusPriority = -1
           local worstClusterStatePriority = -1
+          local completeClusters = 0
 
           -- Aggregate status from all member clusters
           for i = 1, #statusItems do
@@ -149,6 +150,9 @@ spec:
             if currentStatus ~= nil then
               -- Take the worst jobDeploymentStatus
               if currentStatus.jobDeploymentStatus ~= nil then
+                if currentStatus.jobDeploymentStatus == "Complete" then
+                  completeClusters = completeClusters + 1
+                end
                 local priority = deploymentStatusPriority[currentStatus.jobDeploymentStatus] or 0
                 if priority > worstDeploymentPriority then
                   worstDeploymentPriority = priority
@@ -166,6 +170,18 @@ spec:
                   jobStatus = currentStatus.jobStatus
                 end
               end
+            end
+          end
+
+          -- A cluster that is not complete may report no jobStatus, or no status at all
+          if completeClusters < #statusItems then
+            if jobStatus == "SUCCEEDED" then
+              jobStatus = nil
+            end
+            if jobDeploymentStatus == "Complete" then
+              jobDeploymentStatus = nil
+              reason = nil
+              message = nil
             end
           end
 
