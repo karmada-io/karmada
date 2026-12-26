@@ -4,6 +4,8 @@
 # case3. VCJob with tasks without minAvailable (should use default 1)
 # case4. VCJob with empty or nil tasks
 # case5. VCJob with mixed tasks (some with names, some without)
+# case6. VCJob with tasks having replicas but no minAvailable (should use replicas)
+# case7. VCJob with tasks having both replicas and minAvailable (should use minAvailable)
 
 name: "VCJob with tasks having names"
 description: "Test interpreting component of VCJob when tasks have names"
@@ -195,3 +197,61 @@ output:
         resourceRequest:
           cpu: 300m
 
+---
+name: "VCJob with tasks having replicas but no minAvailable (should use replicas)"
+description: "Test interpreting component of VCJob when tasks have replicas but don't have minAvailable"
+observedObj:
+  apiVersion: batch.volcano.sh/v1alpha1
+  kind: Job
+  metadata:
+    name: test-job
+  spec:
+    tasks:
+      - name: worker
+        replicas: 3
+        template:
+          spec:
+            containers:
+              - name: worker
+                image: nginx:latest
+                resources:
+                  requests:
+                    cpu: 100m
+operation: InterpretComponent
+output:
+  components:
+    - name: worker
+      replicas: 3
+      replicaRequirements:
+        resourceRequest:
+          cpu: 100m
+
+---
+name: "VCJob with tasks having both replicas and minAvailable (should use minAvailable)"
+description: "Test interpreting component of VCJob when tasks have both replicas and minAvailable"
+observedObj:
+  apiVersion: batch.volcano.sh/v1alpha1
+  kind: Job
+  metadata:
+    name: test-job
+  spec:
+    tasks:
+      - name: worker
+        replicas: 3
+        minAvailable: 2
+        template:
+          spec:
+            containers:
+              - name: worker
+                image: nginx:latest
+                resources:
+                  requests:
+                    cpu: 100m
+operation: InterpretComponent
+output:
+  components:
+    - name: worker
+      replicas: 2
+      replicaRequirements:
+        resourceRequest:
+          cpu: 100m
