@@ -60,11 +60,9 @@ func isPreemptionApplicable(spec *workv1alpha2.ResourceBindingSpec) bool {
 	return false
 }
 
-// preemptionEnabled reports whether the feature gates, policy and binding scope
-// allow preemption. Scheduling must still fail with an insufficient-capacity error.
-func preemptionEnabled(spec *workv1alpha2.ResourceBindingSpec) bool {
-	return features.PriorityBasedPreemptiveSchedulingEnabled() &&
-		isPreemptionApplicable(spec) &&
+// PreemptionEnabled reports whether the binding's policy and scope allow preemption.
+func PreemptionEnabled(spec *workv1alpha2.ResourceBindingSpec) bool {
+	return isPreemptionApplicable(spec) &&
 		spec.SchedulePriority != nil &&
 		spec.SchedulePriority.PreemptionPolicy != nil &&
 		*spec.SchedulePriority.PreemptionPolicy == workv1alpha2.PreemptLowerPriority
@@ -77,12 +75,6 @@ func deductPreemptionClaims(availableTargetClusters []workv1alpha2.TargetCluster
 		return availableTargetClusters
 	}
 
-	perSetReq := perSetRequirement(spec)
-	if len(perSetReq) == 0 {
-		return availableTargetClusters
-	}
-	perReplica := util.NewResource(perSetReq)
-
 	selfKey := names.NamespacedKey(spec.Resource.Namespace, names.GenerateBindingName(spec.Resource.Kind, spec.Resource.Name))
 	currentPriority := spec.SchedulePriorityValue()
 
@@ -94,6 +86,10 @@ func deductPreemptionClaims(availableTargetClusters []workv1alpha2.TargetCluster
 		if len(claims) == 0 {
 			continue
 		}
+		perSet := perSetRequirement(spec, availableTargetClusters[i].Name)
+		if perSet == nil {
+			continue
+		}
 
 		totalClaimed := util.EmptyResource()
 		for _, claim := range claims {
@@ -103,7 +99,7 @@ func deductPreemptionClaims(availableTargetClusters []workv1alpha2.TargetCluster
 			totalClaimed.Add(claim.ResourceNeed)
 		}
 
-		deducted := claimedReplicas(totalClaimed, perReplica)
+		deducted := claimedReplicas(totalClaimed, perSet)
 		if deducted >= availableTargetClusters[i].Replicas {
 			availableTargetClusters[i].Replicas = 0
 		} else {
@@ -114,14 +110,30 @@ func deductPreemptionClaims(availableTargetClusters []workv1alpha2.TargetCluster
 	return availableTargetClusters
 }
 
-func perSetRequirement(spec *workv1alpha2.ResourceBindingSpec) corev1.ResourceList {
-	if len(spec.Components) > 0 {
-		return helper.AggregateComponentResources(spec.Components)
+func perSetRequirement(spec *workv1alpha2.ResourceBindingSpec, cluster string) *util.Resource {
+	components := spec.Components
+	if len(components) == 0 {
+		var requests corev1.ResourceList
+		if spec.ReplicaRequirements != nil {
+			requests = spec.ReplicaRequirements.ResourceRequest
+		}
+		requirement := util.NewResource(requests)
+		requirement.AllowedPodNumber = 1
+		return requirement
 	}
-	if spec.ReplicaRequirements == nil {
-		return nil
+
+	if features.FeatureGate.Enabled(features.MultiplePodTemplatesScheduling) && isMultiTemplateSchedulingApplicable(spec) {
+		components = estimatorclient.GetScaleUpComponentDeltas(components, spec.Clusters, cluster)
+		if len(components) == 0 {
+			return nil
+		}
 	}
-	return spec.ReplicaRequirements.ResourceRequest
+	requirement := util.NewResource(helper.AggregateComponentResources(components))
+	requirement.AllowedPodNumber = 0
+	for i := range components {
+		requirement.AllowedPodNumber += int64(components[i].Replicas)
+	}
+	return requirement
 }
 
 func claimedReplicas(claimed, perReplica *util.Resource) int32 {
@@ -137,6 +149,7 @@ func claimedReplicas(claimed, perReplica *util.Resource) int32 {
 	}
 
 	maxDeducted := max(
+		ceilDiv(claimed.AllowedPodNumber, perReplica.AllowedPodNumber),
 		ceilDiv(claimed.MilliCPU, perReplica.MilliCPU),
 		ceilDiv(claimed.Memory, perReplica.Memory),
 		ceilDiv(claimed.EphemeralStorage, perReplica.EphemeralStorage),
@@ -232,20 +245,17 @@ type PreemptionResult struct {
 	ResourceNeed corev1.ResourceList
 }
 
-// SelectPreemptionVictims selects victims without creating a claim. The clusters
-// must come from an InsufficientCapacityError, in its existing preference order.
-func SelectPreemptionVictims(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, clusters []*clusterv1alpha1.Cluster, schedulerCache schedulercache.Cache) *PreemptionResult {
+// SelectPreemptionVictims checks candidate clusters in order and selects lower-priority
+// bindings to evict from the first cluster where doing so would make room for the preemptor.
+func SelectPreemptionVictims(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, clusters []*clusterv1alpha1.Cluster, schedulerCache schedulercache.Cache) (*PreemptionResult, error) {
 	spec := &preemptor.Spec
-	if !preemptionEnabled(spec) {
-		return nil
-	}
 	claims := schedulerCache.PreemptionClaims()
 	bindingKey := names.NamespacedKey(preemptor.Namespace, preemptor.Name)
 	for _, cluster := range clusters {
 		// Wait while the claimed cluster is still otherwise feasible. If it
 		// becomes unfit, a selection below can replace the claim on another cluster.
 		if claims.HasClaimOnCluster(bindingKey, cluster.Name) {
-			return nil
+			return nil, nil
 		}
 	}
 	for _, cluster := range clusters {
@@ -253,12 +263,19 @@ func SelectPreemptionVictims(ctx context.Context, preemptor *workv1alpha2.Resour
 		if demand.Replicas <= 0 {
 			continue
 		}
-		victims, feasible := selectVictimsWithEstimator(ctx, spec, cluster.Name, demand, schedulerCache.ResourceBindingIndexer())
+		candidates, err := filterPreemptionCandidates(schedulerCache.ResourceBindingIndexer(), cluster.Name, spec)
+		if err != nil {
+			return nil, err
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		victims, feasible := selectVictimsWithEstimator(ctx, spec.Resource.Namespace, cluster.Name, demand, candidates)
 		if !feasible {
 			continue
 		}
 		if len(victims) == 0 {
-			return nil
+			return nil, nil
 		}
 		need := corev1.ResourceList{corev1.ResourcePods: *resource.NewQuantity(int64(demand.Replicas), resource.DecimalSI)}
 		if demand.ReplicaRequirements != nil {
@@ -268,22 +285,15 @@ func SelectPreemptionVictims(ctx context.Context, preemptor *workv1alpha2.Resour
 				need[name] = quantity
 			}
 		}
-		return &PreemptionResult{Cluster: cluster.Name, Victims: victims, ResourceNeed: need}
+		return &PreemptionResult{Cluster: cluster.Name, Victims: victims, ResourceNeed: need}, nil
 	}
-	return nil
+	return nil, nil
 }
 
-func selectVictimsWithEstimator(ctx context.Context, spec *workv1alpha2.ResourceBindingSpec, cluster string, demand workv1alpha2.Component, bindingIndexer cache.Indexer) ([]*workv1alpha2.ResourceBinding, bool) {
-	candidates, err := filterPreemptionCandidates(bindingIndexer, cluster, spec)
-	if err != nil {
-		klog.ErrorS(err, "Failed to find preemption candidates", "cluster", cluster)
-		return nil, false
-	}
-	if len(candidates) == 0 {
-		return nil, false
-	}
+func selectVictimsWithEstimator(ctx context.Context, namespace, cluster string, demand workv1alpha2.Component, candidates []*workv1alpha2.ResourceBinding) ([]*workv1alpha2.ResourceBinding, bool) {
 	request := estimatorclient.VictimSelectionRequest{
-		Cluster: cluster, PreemptorNamespace: spec.Resource.Namespace,
+		Cluster:             cluster,
+		PreemptorNamespace:  namespace,
 		PreemptorComponents: []workv1alpha2.Component{demand},
 	}
 	byName := make(map[types.NamespacedName]*workv1alpha2.ResourceBinding, len(candidates))
