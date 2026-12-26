@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
 	"github.com/karmada-io/karmada/pkg/util/helper"
@@ -47,6 +48,56 @@ func Test_deployPodSelector(t *testing.T) {
 	got, err := deployPodSelector(unstructuredObject)
 	assert.NoError(t, err)
 	assert.Equal(t, selector, got)
+}
+
+func Test_replicaSetPodSelector(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    map[string]any
+		want    *metav1.LabelSelector
+		wantErr bool
+	}{
+		{
+			name: "labels and expressions",
+			spec: map[string]any{"selector": map[string]any{
+				"matchLabels": map[string]any{"app": "nginx"},
+				"matchExpressions": []any{
+					map[string]any{"key": "tier", "operator": "In", "values": []any{"frontend"}},
+				},
+			}},
+			want: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "nginx"},
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "tier", Operator: metav1.LabelSelectorOpIn, Values: []string{"frontend"}},
+				},
+			},
+		},
+		{
+			name: "missing selector",
+			spec: map[string]any{},
+		},
+		{
+			name:    "malformed selector",
+			spec:    map[string]any{"selector": "invalid"},
+			wantErr: true,
+		},
+	}
+
+	interpreter := NewDefaultInterpreter()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			replicaSet := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "ReplicaSet",
+				"spec":       tt.spec,
+			}}
+
+			assert.True(t, interpreter.HookEnabled(replicaSet.GroupVersionKind(), configv1alpha1.InterpreterOperationInterpretPodSelector))
+			got, err := interpreter.GetPodSelector(replicaSet)
+			assert.Equal(t, tt.wantErr, err != nil)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestDefaultInterpreter_GetPodSelector(t *testing.T) {
