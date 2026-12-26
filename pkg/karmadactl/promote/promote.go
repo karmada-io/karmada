@@ -447,8 +447,14 @@ func (o *CommandPromoteOption) doPromoteDeps(memberClusterFactory cmdutil.Factor
 	return nil
 }
 
+// printOnly tells if nothing should be created in the control plane.
+// With an output format the artifacts are only printed, same as dry-run.
+func (o *CommandPromoteOption) printOnly() bool {
+	return o.DryRun || o.OutputFormat != ""
+}
+
 func (o *CommandPromoteOption) promoteDeps(memberClusterFactory cmdutil.Factory, obj *unstructured.Unstructured, mapper meta.RESTMapper, gvr schema.GroupVersionResource, config *rest.Config) error {
-	if o.DryRun {
+	if o.printOnly() {
 		return nil
 	}
 	// create resource interpreter

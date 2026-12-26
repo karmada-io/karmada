@@ -509,3 +509,22 @@ func TestCreateClusterPropagationPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestPromoteDepsSkippedWithoutDeploy(t *testing.T) {
+	tests := []struct {
+		name string
+		opts CommandPromoteOption
+	}{
+		{name: "dry-run", opts: CommandPromoteOption{DryRun: true}},
+		{name: "yaml output", opts: CommandPromoteOption{OutputFormat: "yaml"}},
+		{name: "json output", opts: CommandPromoteOption{OutputFormat: "json"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// no clients are given, so any attempt to promote a dependency would panic
+			if err := tt.opts.promoteDeps(nil, nil, nil, schema.GroupVersionResource{}, nil); err != nil {
+				t.Errorf("promoteDeps() returned an error: %v", err)
+			}
+		})
+	}
+}
