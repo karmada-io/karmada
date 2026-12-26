@@ -145,7 +145,7 @@ func TestExecutePreemption(t *testing.T) {
 				}
 			}
 			need := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1500m"), corev1.ResourcePods: resource.MustParse("3")}
-			err := s.executePreemption(preemptor, &core.PreemptionResult{Cluster: "member1", Victims: selected, ResourceNeed: need})
+			err := s.executePreemption(t.Context(), preemptor, &core.PreemptionResult{Cluster: "member1", Victims: selected, ResourceNeed: need})
 			var pending *framework.PreemptingError
 			require.Equal(t, tt.wantEvictions > 0, errors.As(err, &pending))
 			require.Error(t, err)
@@ -181,7 +181,7 @@ func TestExecutePreemption(t *testing.T) {
 			}
 			require.ElementsMatch(t, remainingReservations, assumptions.GetAssumedWorkloads("member1"))
 			require.ElementsMatch(t, allReservations, assumptions.GetAssumedWorkloads("member2"))
-			require.Len(t, recorder.Events, tt.wantEvents)
+			require.Len(t, recorder.Events, 2*tt.wantEvents, "each event targets both the binding and its workload")
 			require.Equal(t, "member1", selected[0].Spec.Clusters[0].Name, "selected informer objects must not be mutated")
 		})
 	}
@@ -194,8 +194,6 @@ func (f victimSelectionFunc) SelectVictims(ctx context.Context, request estimato
 }
 
 func TestScheduleResourceBindingDispatchesPreemption(t *testing.T) {
-	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedScheduling, true)()
-	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedPreemptiveScheduling, true)()
 	estimators := estimatorclient.GetSelectVictimsEstimators()
 	original := maps.Clone(estimators)
 	clear(estimators)
@@ -204,22 +202,35 @@ func TestScheduleResourceBindingDispatchesPreemption(t *testing.T) {
 		CandidateClusters: []*clusterv1alpha1.Cluster{{ObjectMeta: metav1.ObjectMeta{Name: "member1"}}},
 	})
 	for _, tt := range []struct {
-		name           string
-		inputErr       error
-		feasible       bool
-		wantCalls      int
-		wantPreemption bool
+		name            string
+		inputErr        error
+		rpcErr          error
+		disablePriority bool
+		disablePreempt  bool
+		noPolicy        bool
+		feasible        bool
+		wantCalls       int
+		wantPreemption  bool
 	}{
 		{name: "capacity failure starts preemption", inputErr: capacityErr, feasible: true, wantCalls: 1, wantPreemption: true},
+		{name: "priority scheduling disabled", inputErr: capacityErr, disablePriority: true},
+		{name: "preemptive scheduling disabled", inputErr: capacityErr, disablePreempt: true},
+		{name: "both gates disabled", inputErr: capacityErr, disablePriority: true, disablePreempt: true},
+		{name: "binding without preemption policy skips preemption", inputErr: capacityErr, noPolicy: true},
 		{name: "no victims preserves the capacity error", inputErr: capacityErr, wantCalls: 1},
+		{name: "estimator timeout preserves the capacity error", inputErr: capacityErr, rpcErr: context.DeadlineExceeded, wantCalls: 1},
 		{name: "other failures skip preemption", inputErr: errors.New("filter failed")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedScheduling, !tt.disablePriority)()
+			defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedPreemptiveScheduling, !tt.disablePreempt)()
 			preemptor, victim := preemptionTestBinding("preemptor", 100), preemptionTestBinding("victim", 10)
 			preemptor.Spec.Replicas = 3
 			preemptor.Spec.ReplicaRequirements = &workv1alpha2.ReplicaRequirements{ResourceRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}
 			preemptor.Spec.Placement.SpreadConstraints = []policyv1alpha1.SpreadConstraint{{SpreadByField: policyv1alpha1.SpreadByFieldCluster, MaxGroups: 1}}
-			preemptor.Spec.SchedulePriority.PreemptionPolicy = new(workv1alpha2.PreemptLowerPriority)
+			if !tt.noPolicy {
+				preemptor.Spec.SchedulePriority.PreemptionPolicy = new(workv1alpha2.PreemptLowerPriority)
+			}
 			indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{indexregistry.ResourceBindingIndexByFieldCluster: resourceBindingClusterIndexer})
 			require.NoError(t, indexer.Add(victim))
 			client := karmadafake.NewClientset(preemptor, victim)
@@ -227,6 +238,9 @@ func TestScheduleResourceBindingDispatchesPreemption(t *testing.T) {
 			calls := 0
 			estimators["test"] = victimSelectionFunc(func(context.Context, estimatorclient.VictimSelectionRequest) (estimatorclient.VictimSelectionResponse, error) {
 				calls++
+				if tt.rpcErr != nil {
+					return estimatorclient.VictimSelectionResponse{}, tt.rpcErr
+				}
 				return estimatorclient.VictimSelectionResponse{Feasible: tt.feasible, SelectedVictims: []types.NamespacedName{{Namespace: victim.Namespace, Name: victim.Name}}}, nil
 			})
 			client.PrependReactor("patch", "resourcebindings", func(clienttesting.Action) (bool, runtime.Object, error) {
