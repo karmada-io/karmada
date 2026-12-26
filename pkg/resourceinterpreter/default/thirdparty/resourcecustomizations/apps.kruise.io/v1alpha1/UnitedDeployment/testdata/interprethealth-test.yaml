@@ -2,6 +2,7 @@
 # case1. UnitedDeployment interpreting health test
 # case2. UnitedDeployment unhealthy when observedGeneration mismatches
 # case3. UnitedDeployment unhealthy when rollout not complete
+# case4. UnitedDeployment unhealthy when updated replicas are not ready
 
 name: "UnitedDeployment interpreting health test"
 description: "Test interpreting health of UnitedDeployment"
@@ -52,7 +53,7 @@ observedObj:
     replicas: 3
     readyReplicas: 3
     updatedReplicas: 3
-    availableReplicas: 3
+    updatedReadyReplicas: 3
     collisionCount: 0
     observedGeneration: 1
     conditions:
@@ -84,7 +85,7 @@ observedObj:
   status:
     observedGeneration: 1
     updatedReplicas: 3
-    availableReplicas: 3
+    updatedReadyReplicas: 3
 operation: InterpretHealth
 output:
   healthy: false
@@ -103,7 +104,25 @@ observedObj:
   status:
     observedGeneration: 1
     updatedReplicas: 2
-    availableReplicas: 2
+    updatedReadyReplicas: 2
+operation: InterpretHealth
+output:
+  healthy: false
+---
+name: "UnitedDeployment unhealthy when updated replicas are not ready"
+description: "Health should be false when updatedReadyReplicas is not reported because no updated replica is ready"
+observedObj:
+  apiVersion: apps.kruise.io/v1alpha1
+  kind: UnitedDeployment
+  metadata:
+    name: sample-uniteddeployment
+    namespace: test-namespace
+    generation: 1
+  spec:
+    replicas: 3
+  status:
+    observedGeneration: 1
+    updatedReplicas: 3
 operation: InterpretHealth
 output:
   healthy: false

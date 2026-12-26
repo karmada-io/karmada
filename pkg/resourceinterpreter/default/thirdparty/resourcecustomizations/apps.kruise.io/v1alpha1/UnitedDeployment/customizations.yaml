@@ -157,7 +157,7 @@ spec:
               return false
             end
           end
-          if observedObj.status.availableReplicas < observedObj.status.updatedReplicas then
+          if (observedObj.status.updatedReadyReplicas or 0) < observedObj.status.updatedReplicas then
             return false
           end
           return true
