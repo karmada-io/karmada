@@ -207,6 +207,89 @@ func TestRunUploadAdminKubeconfig(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "WithIPv6NodeAddressAndNodePortServiceType_SecretCreated",
+			runData: &TestInitData{
+				Name:      name,
+				Namespace: namespace,
+				ComponentsUnits: &operatorv1alpha1.KarmadaComponents{
+					KarmadaAPIServer: &operatorv1alpha1.KarmadaAPIServer{
+						ServiceType: corev1.ServiceTypeNodePort,
+					},
+				},
+				RemoteClientConnector: fakeclientset.NewClientset(&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: apiServerComponentName, Namespace: namespace},
+					Spec: corev1.ServiceSpec{
+						Type:  corev1.ServiceTypeNodePort,
+						Ports: []corev1.ServicePort{{Name: "client", NodePort: 32443}},
+					},
+				}),
+				ControlplaneAddr: "2001:db8::10",
+			},
+			endpoingExpected: "https://[2001:db8::10]:32443",
+			prep:             createCA,
+			verify: func(rd workflow.RunData, endpoint string) error {
+				client := rd.(*TestInitData).RemoteClient().(*fakeclientset.Clientset)
+				return verifySecret(client, name, namespace, endpoint)
+			},
+			wantErr: false,
+		},
+		{
+			name: "WithIPv6LoadBalancerServiceType_SecretCreated",
+			runData: &TestInitData{
+				Name:      name,
+				Namespace: namespace,
+				ComponentsUnits: &operatorv1alpha1.KarmadaComponents{
+					KarmadaAPIServer: &operatorv1alpha1.KarmadaAPIServer{
+						ServiceType: corev1.ServiceTypeLoadBalancer,
+					},
+				},
+				RemoteClientConnector: fakeclientset.NewClientset(&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: apiServerComponentName, Namespace: namespace},
+					Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+					Status: corev1.ServiceStatus{
+						LoadBalancer: corev1.LoadBalancerStatus{
+							Ingress: []corev1.LoadBalancerIngress{{IP: "2001:db8::10"}},
+						},
+					},
+				}),
+			},
+			endpoingExpected: fmt.Sprintf("https://[2001:db8::10]:%d", apiServerPort),
+			prep:             createCA,
+			verify: func(rd workflow.RunData, endpoint string) error {
+				client := rd.(*TestInitData).RemoteClient().(*fakeclientset.Clientset)
+				return verifySecret(client, name, namespace, endpoint)
+			},
+			wantErr: false,
+		},
+		{
+			name: "WithLoadBalancerHostname_SecretCreated",
+			runData: &TestInitData{
+				Name:      name,
+				Namespace: namespace,
+				ComponentsUnits: &operatorv1alpha1.KarmadaComponents{
+					KarmadaAPIServer: &operatorv1alpha1.KarmadaAPIServer{
+						ServiceType: corev1.ServiceTypeLoadBalancer,
+					},
+				},
+				RemoteClientConnector: fakeclientset.NewClientset(&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: apiServerComponentName, Namespace: namespace},
+					Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+					Status: corev1.ServiceStatus{
+						LoadBalancer: corev1.LoadBalancerStatus{
+							Ingress: []corev1.LoadBalancerIngress{{Hostname: "karmada.example.com"}},
+						},
+					},
+				}),
+			},
+			endpoingExpected: fmt.Sprintf("https://karmada.example.com:%d", apiServerPort),
+			prep:             createCA,
+			verify: func(rd workflow.RunData, endpoint string) error {
+				client := rd.(*TestInitData).RemoteClient().(*fakeclientset.Clientset)
+				return verifySecret(client, name, namespace, endpoint)
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, test := range tests {

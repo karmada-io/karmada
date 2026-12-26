@@ -19,6 +19,8 @@ package tasks
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,7 +79,7 @@ func runUploadAdminKubeconfig(r workflow.RunData) error {
 			return err
 		}
 		nodePort := getNodePortFromAPIServerService(service)
-		endpoint = fmt.Sprintf("https://%s:%d", data.ControlplaneAddress(), nodePort)
+		endpoint = "https://" + net.JoinHostPort(data.ControlplaneAddress(), strconv.Itoa(int(nodePort)))
 	case corev1.ServiceTypeLoadBalancer:
 		service, err := apiclient.GetService(data.RemoteClient(), util.KarmadaAPIServerName(data.GetName()), data.GetNamespace())
 		if err != nil {
@@ -90,7 +92,7 @@ func runUploadAdminKubeconfig(r workflow.RunData) error {
 		if loadbalancerAddress == "" {
 			return fmt.Errorf("can not find loadbalancer ip or hostname in service (%s/%s)", data.GetName(), data.GetNamespace())
 		}
-		endpoint = fmt.Sprintf("https://%s:%d", loadbalancerAddress, constants.KarmadaAPIserverListenClientPort)
+		endpoint = "https://" + net.JoinHostPort(loadbalancerAddress, strconv.Itoa(constants.KarmadaAPIserverListenClientPort))
 	default:
 		return errors.New("not supported service type for Karmada API server")
 	}
