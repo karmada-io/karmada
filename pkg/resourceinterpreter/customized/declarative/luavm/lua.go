@@ -86,8 +86,14 @@ func (vm *VM) RunScript(script string, fnName string, nRets int, args ...any) ([
 	defer cancel()
 	l.SetContext(ctx)
 
-	err = l.DoString(script)
+	chunk, err := l.LoadString(script)
 	if err != nil {
+		return nil, err
+	}
+	env := newScriptEnv(l)
+	chunk.Env = env
+	l.Push(chunk)
+	if err = l.PCall(0, lua.MultRet, nil); err != nil {
 		return nil, err
 	}
 
@@ -99,7 +105,7 @@ func (vm *VM) RunScript(script string, fnName string, nRets int, args ...any) ([
 		}
 	}
 
-	f := l.GetGlobal(fnName)
+	f := env.RawGetString(fnName)
 	if f.Type() == lua.LTNil {
 		return nil, fmt.Errorf("not found function %v", fnName)
 	}
@@ -124,6 +130,16 @@ func (vm *VM) RunScript(script string, fnName string, nRets int, args ...any) ([
 	// pop all the values in stack
 	l.Pop(l.GetTop())
 	return rets, nil
+}
+
+// newScriptEnv returns a copy of the state's globals for one script run. Lua states are pooled,
+// so a script must not write to the globals the next one reads. It is a copy rather than an
+// __index fallback so that assigning nil to a built-in name, such as error, still reads as nil.
+func newScriptEnv(l *lua.LState) *lua.LTable {
+	env := l.CreateTable(0, l.G.Global.Len())
+	l.G.Global.ForEach(env.RawSet)
+	env.RawSetString("_G", env)
+	return env
 }
 
 // GetReplicas returns the desired replicas of the object as well as the requirements of each replica by lua script.
