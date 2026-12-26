@@ -72,17 +72,15 @@ func (printer *CmdPrinter) PrintPodMetrics(metrics []metricsapi.PodMetrics, prin
 	w := printers.GetNewTabWriter(printer.out)
 	defer w.Flush()
 
-	columnWidth := len(PodColumns)
+	columns := PodColumns
+	if printContainers {
+		columns = append([]string{PodColumn}, columns...)
+	}
+	if withNamespace {
+		columns = append([]string{NamespaceColumn}, columns...)
+	}
 	if !noHeaders {
-		if withNamespace {
-			printValue(w, NamespaceColumn)
-			columnWidth++
-		}
-		if printContainers {
-			printValue(w, PodColumn)
-			columnWidth++
-		}
-		printColumnNames(w, PodColumns)
+		printColumnNames(w, columns)
 	}
 
 	sort.Sort(NewPodMetricsSorter(metrics, withNamespace, sortBy))
@@ -101,7 +99,7 @@ func (printer *CmdPrinter) PrintPodMetrics(metrics []metricsapi.PodMetrics, prin
 		for i := range metrics {
 			adder.AddPodMetrics(&metrics[i])
 		}
-		printPodResourcesSum(w, adder.total, columnWidth)
+		printPodResourcesSum(w, adder.total, len(columns))
 	}
 
 	return nil
