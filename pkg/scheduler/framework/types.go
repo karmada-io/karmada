@@ -103,3 +103,13 @@ type InsufficientCapacityError struct {
 func (i *InsufficientCapacityError) Error() string {
 	return i.Message
 }
+
+// PreemptingError indicates that victim eviction has started and scheduling
+// must wait for capacity to become available.
+type PreemptingError struct {
+	Cluster string
+}
+
+func (p *PreemptingError) Error() string {
+	return fmt.Sprintf("waiting for preemption on cluster %s", p.Cluster)
+}

@@ -18,16 +18,23 @@ package core
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
+	estimatorclient "github.com/karmada-io/karmada/pkg/estimator/client"
 	"github.com/karmada-io/karmada/pkg/features"
 	schedulercache "github.com/karmada-io/karmada/pkg/scheduler/cache"
 	"github.com/karmada-io/karmada/pkg/util"
@@ -215,4 +222,119 @@ func compareReprieveOrder(a, b *workv1alpha2.ResourceBinding) int {
 		a.CreationTimestamp.Time.Compare(b.CreationTimestamp.Time),
 		cmp.Compare(a.Name, b.Name),
 	)
+}
+
+// PreemptionResult identifies victims to evict and the capacity needed before retrying scheduling.
+type PreemptionResult struct {
+	Cluster string
+	// Victims are selected informer objects; callers must not modify them.
+	Victims      []*workv1alpha2.ResourceBinding
+	ResourceNeed corev1.ResourceList
+}
+
+// SelectPreemptionVictims selects victims without creating a claim. The clusters
+// must come from an InsufficientCapacityError, in its existing preference order.
+func SelectPreemptionVictims(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, clusters []*clusterv1alpha1.Cluster, schedulerCache schedulercache.Cache) *PreemptionResult {
+	spec := &preemptor.Spec
+	if !preemptionEnabled(spec) {
+		return nil
+	}
+	claims := schedulerCache.PreemptionClaims()
+	bindingKey := names.NamespacedKey(preemptor.Namespace, preemptor.Name)
+	for _, cluster := range clusters {
+		// Wait while the claimed cluster is still otherwise feasible. If it
+		// becomes unfit, a selection below can replace the claim on another cluster.
+		if claims.HasClaimOnCluster(bindingKey, cluster.Name) {
+			return nil
+		}
+	}
+	for _, cluster := range clusters {
+		demand := preemptionDemand(spec, cluster.Name)
+		if demand.Replicas <= 0 {
+			continue
+		}
+		victims, feasible := selectVictimsWithEstimator(ctx, spec, cluster.Name, demand, schedulerCache.ResourceBindingIndexer())
+		if !feasible {
+			continue
+		}
+		if len(victims) == 0 {
+			return nil
+		}
+		need := corev1.ResourceList{corev1.ResourcePods: *resource.NewQuantity(int64(demand.Replicas), resource.DecimalSI)}
+		if demand.ReplicaRequirements != nil {
+			for name, quantity := range demand.ReplicaRequirements.ResourceRequest {
+				quantity = quantity.DeepCopy()
+				quantity.Mul(int64(demand.Replicas))
+				need[name] = quantity
+			}
+		}
+		return &PreemptionResult{Cluster: cluster.Name, Victims: victims, ResourceNeed: need}
+	}
+	return nil
+}
+
+func selectVictimsWithEstimator(ctx context.Context, spec *workv1alpha2.ResourceBindingSpec, cluster string, demand workv1alpha2.Component, bindingIndexer cache.Indexer) ([]*workv1alpha2.ResourceBinding, bool) {
+	candidates, err := filterPreemptionCandidates(bindingIndexer, cluster, spec)
+	if err != nil {
+		klog.ErrorS(err, "Failed to find preemption candidates", "cluster", cluster)
+		return nil, false
+	}
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	request := estimatorclient.VictimSelectionRequest{
+		Cluster: cluster, PreemptorNamespace: spec.Resource.Namespace,
+		PreemptorComponents: []workv1alpha2.Component{demand},
+	}
+	byName := make(map[types.NamespacedName]*workv1alpha2.ResourceBinding, len(candidates))
+	for _, candidate := range candidates {
+		key := types.NamespacedName{Namespace: candidate.Namespace, Name: candidate.Name}
+		byName[key] = candidate
+		request.Candidates = append(request.Candidates, estimatorclient.VictimCandidate{
+			Binding: key, PodSelectors: []metav1.LabelSelector{*candidate.Spec.PodSelector},
+		})
+	}
+	for name, estimator := range estimatorclient.GetSelectVictimsEstimators() {
+		response, err := estimator.SelectVictims(ctx, request)
+		if err != nil {
+			klog.ErrorS(err, "Failed to select preemption victims", "cluster", cluster, "estimator", name)
+			continue
+		}
+		if !response.Feasible {
+			continue
+		}
+		victims := make([]*workv1alpha2.ResourceBinding, len(response.SelectedVictims))
+		for i, key := range response.SelectedVictims {
+			victims[i] = byName[key]
+		}
+		return victims, true
+	}
+	return nil, false
+}
+
+// preemptionDemand includes only additional replicas on the target: the
+// preemptor's assigned Pods are already present in the estimator's snapshot.
+func preemptionDemand(spec *workv1alpha2.ResourceBindingSpec, cluster string) workv1alpha2.Component {
+	if spec.Replicas > 0 || spec.ReplicaRequirements != nil {
+		component := workv1alpha2.Component{Name: "default", Replicas: spec.Replicas - spec.AssignedReplicasForCluster(cluster)}
+		if requirements := spec.ReplicaRequirements; requirements != nil {
+			component.ReplicaRequirements = &workv1alpha2.ComponentReplicaRequirements{
+				NodeClaim: requirements.NodeClaim, ResourceRequest: requirements.ResourceRequest,
+				PriorityClassName: requirements.PriorityClassName,
+			}
+		}
+		return component
+	}
+	component := spec.Components[0]
+	for _, target := range spec.Clusters {
+		if target.Name != cluster {
+			continue
+		}
+		for _, assigned := range target.Components {
+			if assigned.Name == component.Name {
+				component.Replicas -= assigned.Replicas
+			}
+		}
+	}
+	return component
 }
