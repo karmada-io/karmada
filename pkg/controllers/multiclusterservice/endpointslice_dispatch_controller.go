@@ -93,8 +93,9 @@ func (c *EndpointsliceDispatchController) Reconcile(ctx context.Context, req con
 	mcs := &networkingv1alpha1.MultiClusterService{}
 	if err := c.Client.Get(ctx, types.NamespacedName{Namespace: mcsNS, Name: mcsName}, mcs); err != nil {
 		if apierrors.IsNotFound(err) {
-			klog.ErrorS(err, "MultiClusterService is not found", "namespace", mcsNS, "name", mcsName)
-			return controllerruntime.Result{}, nil
+			// The MultiClusterService is gone, for example after its namespace is deleted.
+			// Clean up the EndpointSlice works it left behind.
+			return controllerruntime.Result{}, c.cleanupOrphanEndpointSliceWorks(ctx, req.NamespacedName, work)
 		}
 		return controllerruntime.Result{}, err
 	}
@@ -407,6 +408,26 @@ func (c *EndpointsliceDispatchController) ensureEndpointSliceWork(ctx context.Co
 		return err
 	}
 
+	return nil
+}
+
+// cleanupOrphanEndpointSliceWorks removes EndpointSlice works left after the MultiClusterService is gone.
+func (c *EndpointsliceDispatchController) cleanupOrphanEndpointSliceWorks(ctx context.Context, key types.NamespacedName, work *workv1alpha1.Work) error {
+	klog.V(4).InfoS("MultiClusterService is not found, cleaning up EndpointSlice works", "namespace", work.Namespace, "name", work.Name)
+	if err := c.cleanupEndpointSliceFromConsumerClusters(ctx, work); err != nil {
+		klog.ErrorS(err, "Failed to cleanup EndpointSlice from consumer clusters for work", "namespace", work.Namespace, "name", work.Name)
+		return err
+	}
+	if err := c.Client.Get(ctx, key, work); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if err := cleanProviderClustersEndpointSliceWork(ctx, c.Client, work); err != nil {
+		klog.ErrorS(err, "Failed to cleanup provider EndpointSlice work", "namespace", work.Namespace, "name", work.Name)
+		return err
+	}
 	return nil
 }
 
