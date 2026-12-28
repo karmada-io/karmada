@@ -33,6 +33,7 @@ type podSelectorInterpreter func(object *unstructured.Unstructured) (*metav1.Lab
 func getAllDefaultPodSelectorInterpreter() map[schema.GroupVersionKind]podSelectorInterpreter {
 	s := make(map[schema.GroupVersionKind]podSelectorInterpreter)
 	s[appsv1.SchemeGroupVersion.WithKind(util.DeploymentKind)] = deployPodSelector
+	s[appsv1.SchemeGroupVersion.WithKind(util.StatefulSetKind)] = statefulSetPodSelector
 	return s
 }
 
@@ -44,4 +45,14 @@ func deployPodSelector(object *unstructured.Unstructured) (*metav1.LabelSelector
 	}
 
 	return deploy.Spec.Selector.DeepCopy(), nil
+}
+
+func statefulSetPodSelector(object *unstructured.Unstructured) (*metav1.LabelSelector, error) {
+	sts := &appsv1.StatefulSet{}
+	if err := helper.ConvertToTypedObject(object, sts); err != nil {
+		klog.Errorf("Failed to convert object(%s), err %v", object.GroupVersionKind().String(), err)
+		return nil, err
+	}
+
+	return sts.Spec.Selector.DeepCopy(), nil
 }
