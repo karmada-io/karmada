@@ -601,8 +601,8 @@ func (s *Scheduler) scheduleResourceBindingWithClusterAffinity(rb *workv1alpha2.
 		EnableEmptyWorkloadPropagation: s.enableEmptyWorkloadPropagation,
 	})
 	var capacityErr *framework.InsufficientCapacityError
-	if errors.As(err, &capacityErr) {
-		if preemptionErr := s.preempt(rb, capacityErr); preemptionErr != nil {
+	if features.PriorityBasedPreemptiveSchedulingEnabled() && errors.As(err, &capacityErr) && core.PreemptionEnabled(&rb.Spec) {
+		if preemptionErr := s.preempt(context.TODO(), rb, capacityErr.CandidateClusters); preemptionErr != nil {
 			return preemptionErr
 		}
 	}

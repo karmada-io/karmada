@@ -154,7 +154,7 @@ func deductAssumedWorkloadsFromSummary(resourceSummary *clusterv1alpha1.Resource
 func (ge *GeneralEstimator) MaxAvailableComponentSets(_ context.Context, req ComponentSetEstimationRequest) ([]ComponentSetEstimationResponse, error) {
 	responses := make([]ComponentSetEstimationResponse, len(req.Clusters))
 	for i, cluster := range req.Clusters {
-		components := getScaleUpComponentDeltas(req.Components, req.ScheduledClusters, cluster.Name)
+		components := GetScaleUpComponentDeltas(req.Components, req.ScheduledClusters, cluster.Name)
 		if len(components) == 0 {
 			// If there are no scale-up components, the cluster can accommodate at least one complete component set.
 			responses[i] = ComponentSetEstimationResponse{Name: cluster.Name, Sets: 1}
@@ -166,9 +166,9 @@ func (ge *GeneralEstimator) MaxAvailableComponentSets(_ context.Context, req Com
 	return responses, nil
 }
 
-// getScaleUpComponentDeltas returns new or increased components relative to the
+// GetScaleUpComponentDeltas returns new or increased components relative to the
 // sole scheduled cluster. Without a single scheduled cluster, it returns the full desired set.
-func getScaleUpComponentDeltas(components []workv1alpha2.Component, scheduledClusters []workv1alpha2.TargetCluster, targetCluster string) []workv1alpha2.Component {
+func GetScaleUpComponentDeltas(components []workv1alpha2.Component, scheduledClusters []workv1alpha2.TargetCluster, targetCluster string) []workv1alpha2.Component {
 	if len(scheduledClusters) != 1 || targetCluster != scheduledClusters[0].Name {
 		return components
 	}

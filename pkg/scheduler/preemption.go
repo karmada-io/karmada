@@ -27,6 +27,7 @@ import (
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/klog/v2"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 	"github.com/karmada-io/karmada/pkg/features"
@@ -37,26 +38,30 @@ import (
 	"github.com/karmada-io/karmada/pkg/util/names"
 )
 
-// preempt returns nil when no victims are selected so the caller can keep the original capacity error.
-func (s *Scheduler) preempt(preemptor *workv1alpha2.ResourceBinding, capacityErr *framework.InsufficientCapacityError) error {
-	result := core.SelectPreemptionVictims(context.TODO(), preemptor, capacityErr.CandidateClusters, s.schedulerCache)
+// preempt selects victims and initiates their eviction on one candidate cluster.
+func (s *Scheduler) preempt(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, candidateClusters []*clusterv1alpha1.Cluster) error {
+	result, err := core.SelectPreemptionVictims(ctx, preemptor, candidateClusters, s.schedulerCache)
+	if err != nil {
+		return err
+	}
+	// No victims were selected, so there is nothing to evict.
 	if result == nil {
 		return nil
 	}
-	return s.executePreemption(preemptor, result)
+	return s.executePreemption(ctx, preemptor, result)
 }
 
-func (s *Scheduler) executePreemption(preemptor *workv1alpha2.ResourceBinding, result *core.PreemptionResult) error {
+func (s *Scheduler) executePreemption(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, result *core.PreemptionResult) error {
 	var errs []error
 	evictionsStarted := 0
 	for _, victim := range result.Victims {
-		if err := s.evictPreemptionVictim(preemptor, result.Cluster, victim); err != nil {
+		if err := s.evictPreemptionVictim(ctx, preemptor, result.Cluster, victim); err != nil {
 			klog.ErrorS(err, "Failed to evict preemption victim", "victim", klog.KObj(victim), "cluster", result.Cluster)
 			errs = append(errs, err)
 			continue
 		}
 		evictionsStarted++
-		s.eventRecorder.Eventf(victim, corev1.EventTypeWarning, "Preempted", "Preempted by ResourceBinding %s/%s (priority=%d) from cluster %s", preemptor.Namespace, preemptor.Name, preemptor.Spec.SchedulePriorityValue(), result.Cluster)
+		s.recordEventForBindingAndResource(victim, corev1.EventTypeWarning, "Preempted", fmt.Sprintf("Preempted by ResourceBinding %s/%s (priority=%d) from cluster %s", preemptor.Namespace, preemptor.Name, preemptor.Spec.SchedulePriorityValue(), result.Cluster))
 	}
 	if evictionsStarted == 0 {
 		s.schedulerCache.PreemptionClaims().ClearBinding(names.NamespacedKey(preemptor.Namespace, preemptor.Name))
@@ -66,12 +71,23 @@ func (s *Scheduler) executePreemption(preemptor *workv1alpha2.ResourceBinding, r
 		BindingKey: names.NamespacedKey(preemptor.Namespace, preemptor.Name), Cluster: result.Cluster,
 		Priority: preemptor.Spec.SchedulePriorityValue(), ResourceNeed: result.ResourceNeed,
 	})
-	s.eventRecorder.Eventf(preemptor, corev1.EventTypeNormal, "PreemptionInitiated", "Initiated preemption of %d binding(s) on cluster %s", evictionsStarted, result.Cluster)
+	s.recordEventForBindingAndResource(preemptor, corev1.EventTypeNormal, "PreemptionInitiated", fmt.Sprintf("Initiated preemption of %d binding(s) on cluster %s", evictionsStarted, result.Cluster))
 	return &framework.PreemptingError{Cluster: result.Cluster}
 }
 
-func (s *Scheduler) evictPreemptionVictim(preemptor *workv1alpha2.ResourceBinding, cluster string, selected *workv1alpha2.ResourceBinding) error {
-	bindings := s.KarmadaClient.WorkV1alpha2().ResourceBindings(selected.Namespace)
+func (s *Scheduler) recordEventForBindingAndResource(rb *workv1alpha2.ResourceBinding, eventType, reason, message string) {
+	r := rb.Spec.Resource
+	ref := &corev1.ObjectReference{
+		APIVersion: r.APIVersion,
+		Kind:       r.Kind, Namespace: r.Namespace,
+		Name: r.Name,
+		UID:  r.UID,
+	}
+	s.eventRecorder.Event(rb, eventType, reason, message)
+	s.eventRecorder.Event(ref, eventType, reason, message)
+}
+
+func (s *Scheduler) evictPreemptionVictim(ctx context.Context, preemptor *workv1alpha2.ResourceBinding, cluster string, selected *workv1alpha2.ResourceBinding) error {
 	updated := selected.DeepCopy()
 	updated.Spec.GracefulEvictCluster(cluster, workv1alpha2.NewTaskOptions(
 		workv1alpha2.WithPurgeMode(policyv1alpha1.PurgeModeGracefully),
@@ -93,7 +109,7 @@ func (s *Scheduler) evictPreemptionVictim(preemptor *workv1alpha2.ResourceBindin
 	if err != nil {
 		return err
 	}
-	_, err = bindings.Patch(context.TODO(), selected.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+	_, err = s.KarmadaClient.WorkV1alpha2().ResourceBindings(selected.Namespace).Patch(ctx, selected.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		return err
 	}
