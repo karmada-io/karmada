@@ -19,6 +19,7 @@ package provider
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,7 +53,7 @@ func newTestNodeLister(t *testing.T, node *corev1.Node) (*NodeLister, listv1.Nod
 	lister, err := sci.Lister(NodesGVR)
 	require.NoError(t, err)
 	sci.Start()
-	require.True(t, sci.WaitForCacheSync()[NodesGVR])
+	require.True(t, sci.WaitForCacheSyncWithTimeout(5 * time.Second)[NodesGVR], "node cache did not sync")
 
 	return NewNodeLister(clusterlister.NewClusterLister(indexer), manager), lister.(listv1.NodeLister)
 }
