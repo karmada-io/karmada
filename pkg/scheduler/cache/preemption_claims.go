@@ -63,9 +63,8 @@ func (e *claimEntry) isExpired(now time.Time) bool {
 // setting a new claim replaces the old one instead of accumulating; byCluster holds
 // every claim on a cluster, for per-cluster capacity accounting.
 //
-// Claims expire DefaultPreemptionClaimTTL after they are set. Expiry is lazy: readers
-// ignore expired claims, and an expired claim is dropped from the store when its
-// binding's claim is replaced or cleared.
+// A claim stays active for DefaultPreemptionClaimTTL after it is set. Readers
+// ignore expired claims; periodic GC later removes them from both indexes.
 //
 // Claims are not persisted. They are lost when the scheduler restarts or loses
 // leadership, in which case an in-flight preemptor may preempt once more.
@@ -150,6 +149,31 @@ func (s *PreemptionClaimStore) ClearBinding(bindingKey string) {
 	defer s.mu.Unlock()
 
 	s.deleteLocked(bindingKey)
+}
+
+// GC removes expired claims from byBinding and byCluster, and returns the number removed.
+func (s *PreemptionClaimStore) GC() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.clock.Now()
+	before := len(s.byBinding)
+	// Compact each cluster's slice once, even when many claims expire together.
+	for cluster, claims := range s.byCluster {
+		active := slices.DeleteFunc(claims, func(entry *claimEntry) bool {
+			if !entry.isExpired(now) {
+				return false
+			}
+			delete(s.byBinding, entry.claim.BindingKey)
+			return true
+		})
+		if len(active) == 0 {
+			delete(s.byCluster, cluster)
+		} else {
+			s.byCluster[cluster] = active
+		}
+	}
+	return before - len(s.byBinding)
 }
 
 // deleteLocked removes the binding's claim from both indexes. The caller must hold s.mu.

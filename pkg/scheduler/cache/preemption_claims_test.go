@@ -157,6 +157,31 @@ func TestPreemptionClaimStore_ClearBinding(t *testing.T) {
 	assert.Empty(t, s.byCluster)
 }
 
+func TestPreemptionClaimStore_GC(t *testing.T) {
+	clk := testingclock.NewFakeClock(time.Now())
+	s := NewPreemptionClaimStore(clk)
+	s.Set(newTestClaim("default/foo", "member1", 100, "2"))
+	s.Set(newTestClaim("default/bar", "member2", 100, "1"))
+	clk.Step(DefaultPreemptionClaimTTL)
+	assert.Zero(t, s.GC(), "claims remain active at exactly their TTL")
+
+	active := newTestClaim("default/baz", "member1", 100, "3")
+	s.Set(active)
+	clk.Step(time.Nanosecond)
+	assert.Equal(t, 2, s.GC())
+	assert.Len(t, s.byBinding, 1)
+	assert.True(t, s.HasClaimOnCluster(active.BindingKey, active.Cluster))
+	assert.Len(t, s.byCluster["member1"], 1)
+	assert.Equal(t, []PreemptionClaim{active}, s.ClaimsOnCluster("member1"))
+	assert.NotContains(t, s.byCluster, "member2")
+	assert.Zero(t, s.GC())
+
+	clk.Step(DefaultPreemptionClaimTTL)
+	assert.Equal(t, 1, s.GC())
+	assert.Empty(t, s.byBinding)
+	assert.Empty(t, s.byCluster)
+}
+
 func TestPreemptionClaimStore_TTLExpiry(t *testing.T) {
 	fakeClock := testingclock.NewFakeClock(time.Now())
 	s := NewPreemptionClaimStore(fakeClock)
