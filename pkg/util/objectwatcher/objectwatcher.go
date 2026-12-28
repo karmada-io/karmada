@@ -213,6 +213,16 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 		return err
 	}
 
+	clusterObj, cacheErr := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
+	if cacheErr != nil && !apierrors.IsNotFound(cacheErr) {
+		return cacheErr
+	}
+	// Cached unmanaged resources must remain a no-op even when member credentials are unavailable.
+	if cacheErr == nil && !o.isManagedResource(clusterObj) {
+		klog.Infof("Abort deleting the resource(kind=%s, %s/%s) which exists in the member cluster %s but is not managed by Karmada.", clusterObj.GetKind(), clusterObj.GetNamespace(), clusterObj.GetName(), clusterName)
+		return nil
+	}
+
 	dynamicClusterClient, err := o.ClusterClientSetFunc(clusterName, o.KubeClientSet, o.ClusterClientOption)
 	if err != nil {
 		klog.Errorf("Failed to build dynamic cluster client for cluster %s, err: %v.", clusterName, err)
@@ -225,8 +235,7 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 		return err
 	}
 
-	clusterObj, err := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
-	if apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(cacheErr) {
 		// The cache may lag behind the member cluster. Check the member cluster directly before
 		// concluding that the resource is gone, as nothing would clean it up afterwards.
 		clusterObj, err = dynamicClusterClient.DynamicClientSet.Resource(gvr).Namespace(desireObj.GetNamespace()).Get(ctx, desireObj.GetName(), metav1.GetOptions{})
