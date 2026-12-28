@@ -159,7 +159,7 @@ spec:
           if desiredObj.spec.certSecretRef ~= nil and desiredObj.spec.certSecretRef.name ~= '' then
             dependentSecrets[desiredObj.spec.certSecretRef.name] = true
           end
-          if desiredObj.spec.serviceAccountName ~= '' then
+          if desiredObj.spec.serviceAccountName ~= nil and desiredObj.spec.serviceAccountName ~= '' then
             dependentSas[desiredObj.spec.serviceAccountName] = true
           end
           for key, value in pairs(dependentSecrets) do
