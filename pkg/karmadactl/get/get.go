@@ -378,8 +378,9 @@ func (g *CommandGetOptions) Run(f util.Factory, args []string) error {
 	}
 
 	if !g.IsHumanReadablePrinter {
-		// have printed objects in yaml or json format above
-		return nil
+		// have printed objects in yaml or json format above,
+		// but errors such as NotFound still need to be reported.
+		return utilerrors.NewAggregate(allErrs)
 	}
 
 	// sort objects by resource kind to classify them
