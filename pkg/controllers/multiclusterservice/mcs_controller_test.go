@@ -615,6 +615,36 @@ func TestBuildResourceBinding(t *testing.T) {
 	}
 }
 
+func TestBuildResourceBindingWithStableClusterOrder(t *testing.T) {
+	svc := &corev1.Service{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "v1",
+			Kind:       "Service",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-service",
+			Namespace: "default",
+		},
+	}
+	mcs := &networkingv1alpha1.MultiClusterService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-service",
+			Namespace: "default",
+		},
+	}
+	providerClusters := sets.New("cluster1", "cluster2", "cluster3")
+	consumerClusters := sets.New("cluster3", "cluster4", "cluster5")
+
+	controller := newFakeController()
+	// Every build must yield the same cluster list, otherwise each reconcile rewrites
+	// the ResourceBinding spec and triggers a new scheduling.
+	for range 10 {
+		rb, err := controller.buildResourceBinding(svc, mcs, providerClusters, consumerClusters)
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"cluster1", "cluster2", "cluster3", "cluster4", "cluster5"}, rb.Spec.Placement.ClusterAffinity.ClusterNames)
+	}
+}
+
 func TestClaimMultiClusterServiceForService(t *testing.T) {
 	tests := []struct {
 		name          string
