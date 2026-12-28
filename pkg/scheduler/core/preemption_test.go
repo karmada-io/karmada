@@ -182,88 +182,22 @@ func TestPreemptionEnabled(t *testing.T) {
 	nonWorkload := spec.DeepCopy()
 	nonWorkload.Replicas = 0
 
-	originalFeatureGates := features.FeatureGate.DeepCopy()
-	t.Cleanup(func() {
-		features.FeatureGate = originalFeatureGates
-	})
-
 	tests := []struct {
-		name                  string
-		spec                  *workv1alpha2.ResourceBindingSpec
-		priorityScheduling    bool
-		preemptiveScheduling  bool
-		multiTemplateSchedule bool
-		want                  bool
+		name string
+		spec *workv1alpha2.ResourceBindingSpec
+		want bool
 	}{
-		{
-			name: "both gates disabled despite stored opt-in",
-			spec: spec,
-		},
-		{
-			name:               "only priority scheduling enabled",
-			spec:               spec,
-			priorityScheduling: true,
-		},
-		{
-			name:                 "only preemptive scheduling enabled",
-			spec:                 spec,
-			preemptiveScheduling: true,
-		},
-		{
-			name:                 "both gates enabled without multi-template scheduling",
-			spec:                 spec,
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-			want:                 true,
-		},
-		{
-			name:                  "both gates enabled with multi-template scheduling",
-			spec:                  spec,
-			priorityScheduling:    true,
-			preemptiveScheduling:  true,
-			multiTemplateSchedule: true,
-			want:                  true,
-		},
-		{
-			name:                 "nil spec",
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-		},
-		{
-			name:                 "missing schedule priority",
-			spec:                 noPriority,
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-		},
-		{
-			name:                 "missing preemption policy",
-			spec:                 noPolicy,
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-		},
-		{
-			name:                 "policy is not PreemptLowerPriority",
-			spec:                 otherPolicy,
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-		},
-		{
-			name:                 "inapplicable binding",
-			spec:                 nonWorkload,
-			priorityScheduling:   true,
-			preemptiveScheduling: true,
-		},
+		{name: "eligible binding", spec: spec, want: true},
+		{name: "nil spec"},
+		{name: "missing schedule priority", spec: noPriority},
+		{name: "missing preemption policy", spec: noPolicy},
+		{name: "policy is not PreemptLowerPriority", spec: otherPolicy},
+		{name: "inapplicable binding", spec: nonWorkload},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := features.FeatureGate.Set(fmt.Sprintf("%s=%t,%s=%t,%s=%t",
-				features.PriorityBasedScheduling, test.priorityScheduling,
-				features.PriorityBasedPreemptiveScheduling, test.preemptiveScheduling,
-				features.MultiplePodTemplatesScheduling, test.multiTemplateSchedule)); err != nil {
-				t.Fatalf("failed to set feature gates: %v", err)
-			}
-			if got := preemptionEnabled(test.spec); got != test.want {
-				t.Errorf("preemptionEnabled() = %t, want %t", got, test.want)
+			if got := PreemptionEnabled(test.spec); got != test.want {
+				t.Errorf("PreemptionEnabled() = %t, want %t", got, test.want)
 			}
 		})
 	}
@@ -339,7 +273,7 @@ func TestPerSetRequirement(t *testing.T) {
 		{
 			name: "nil replica requirements",
 			spec: &workv1alpha2.ResourceBindingSpec{Replicas: 2},
-			want: nil,
+			want: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")},
 		},
 		{
 			name: "single-template workload",
@@ -353,6 +287,7 @@ func TestPerSetRequirement(t *testing.T) {
 				},
 			},
 			want: corev1.ResourceList{
+				corev1.ResourcePods:   resource.MustParse("1"),
 				corev1.ResourceCPU:    resource.MustParse("500m"),
 				corev1.ResourceMemory: resource.MustParse("1Gi"),
 			},
@@ -383,6 +318,7 @@ func TestPerSetRequirement(t *testing.T) {
 				},
 			},
 			want: corev1.ResourceList{
+				corev1.ResourcePods:   resource.MustParse("3"),
 				corev1.ResourceCPU:    resource.MustParse("5"),
 				corev1.ResourceMemory: resource.MustParse("4Gi"),
 			},
@@ -391,18 +327,68 @@ func TestPerSetRequirement(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := perSetRequirement(test.spec)
-			if len(got) != len(test.want) {
-				t.Fatalf("perSetRequirement() len = %d, want %d (got=%v, want=%v)", len(got), len(test.want), got, test.want)
-			}
-			for resName, wantQty := range test.want {
-				gotQty, ok := got[resName]
-				if !ok || !gotQty.Equal(wantQty) {
-					t.Errorf("perSetRequirement()[%s] = %v, want %v", resName, gotQty, wantQty)
-				}
-			}
+			require.Equal(t, util.NewResource(test.want), perSetRequirement(test.spec, "member1"))
 		})
 	}
+}
+
+func TestDeductPreemptionClaimsForComponentScaling(t *testing.T) {
+	gate := features.MultiplePodTemplatesScheduling
+	original := features.FeatureGate.Enabled(gate)
+	require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=true", gate)))
+	t.Cleanup(func() {
+		require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", gate, original)))
+	})
+	spec := &workv1alpha2.ResourceBindingSpec{
+		Placement: &policyv1alpha1.Placement{SpreadConstraints: []policyv1alpha1.SpreadConstraint{{
+			SpreadByField: policyv1alpha1.SpreadByFieldCluster, MinGroups: 1, MaxGroups: 1,
+		}}},
+		Components: []workv1alpha2.Component{{Name: "leader", Replicas: 1}, {Name: "worker", Replicas: 2}},
+		Clusters: []workv1alpha2.TargetCluster{{
+			Name:       "member1",
+			Components: []workv1alpha2.TargetComponent{{Name: "leader", Replicas: 1}, {Name: "worker", Replicas: 4}},
+		}},
+	}
+	store := schedulercache.NewPreemptionClaimStore(nil)
+	for _, cluster := range []string{"member1", "member2"} {
+		store.Set(schedulercache.PreemptionClaim{
+			BindingKey:   "default/high-" + cluster,
+			Cluster:      cluster,
+			Priority:     100,
+			ResourceNeed: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")},
+		})
+	}
+	available := []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 1}, {Name: "member2", Replicas: 1}}
+	got := deductPreemptionClaims(available, spec, store)
+	require.Equal(t, int32(1), got[0].Replicas, "scaling down in place requires no additional capacity")
+	require.Zero(t, got[1].Replicas, "moving to another cluster requires the full set")
+
+	// The total Pod count still decreases, but one component needs an additional Pod.
+	spec.Components[0].Replicas = 2
+	got = deductPreemptionClaims(available, spec, store)
+	require.Zero(t, got[0].Replicas, "a growing component still competes for capacity")
+
+	// Scaling workers from four to six needs two Pods in place, but moving
+	// the workload requires all seven Pods, including the leader.
+	spec.Components[0].Replicas = 1
+	spec.Components[1].Replicas = 6
+	spec.Components[1].ReplicaRequirements = &workv1alpha2.ComponentReplicaRequirements{
+		ResourceRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")},
+	}
+	require.Equal(t, &util.Resource{AllowedPodNumber: 2, MilliCPU: 1000}, perSetRequirement(spec, "member1"))
+	require.Equal(t, &util.Resource{AllowedPodNumber: 7, MilliCPU: 3000}, perSetRequirement(spec, "member2"))
+	for _, cluster := range []string{"member1", "member2"} {
+		store.Set(schedulercache.PreemptionClaim{
+			BindingKey:   "default/high-" + cluster,
+			Cluster:      cluster,
+			Priority:     100,
+			ResourceNeed: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("3")},
+		})
+	}
+	available = []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 3}, {Name: "member2", Replicas: 3}}
+	got = deductPreemptionClaims(available, spec, store)
+	require.Equal(t, int32(1), got[0].Replicas)
+	require.Equal(t, int32(2), got[1].Replicas)
 }
 
 func TestDeductPreemptionClaims(t *testing.T) {
@@ -467,7 +453,7 @@ func TestDeductPreemptionClaims(t *testing.T) {
 			want: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 5}},
 		},
 		{
-			name: "best-effort workload without resource requests is not deducted",
+			name: "best-effort workload ignores CPU-only claims",
 			spec: &workv1alpha2.ResourceBindingSpec{
 				Resource: workv1alpha2.ObjectReference{Kind: "Deployment", Namespace: "default", Name: "be"},
 				Replicas: 2,
@@ -480,6 +466,47 @@ func TestDeductPreemptionClaims(t *testing.T) {
 				ResourceNeed: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
 			}},
 			want: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 5}},
+		},
+		{
+			name:      "best-effort workload accounts for reserved Pod slots",
+			spec:      &workv1alpha2.ResourceBindingSpec{Replicas: 2},
+			available: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 5}},
+			claims: []schedulercache.PreemptionClaim{{
+				BindingKey:   "default/high-deployment",
+				Cluster:      "member1",
+				Priority:     100,
+				ResourceNeed: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("3")},
+			}},
+			want: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 2}},
+		},
+		{
+			name:      "Pod count dominates CPU without double counting",
+			spec:      newWorkloadSpec("default", "low", 10, "2"),
+			available: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 5}},
+			claims: []schedulercache.PreemptionClaim{{
+				BindingKey: "default/high-deployment",
+				Cluster:    "member1",
+				Priority:   100,
+				ResourceNeed: corev1.ResourceList{
+					corev1.ResourceCPU:  resource.MustParse("2"),
+					corev1.ResourcePods: resource.MustParse("3"),
+				},
+			}},
+			want: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 2}},
+		},
+		{
+			name: "four reserved Pod slots deduct two sets of three Pods",
+			spec: &workv1alpha2.ResourceBindingSpec{
+				Components: []workv1alpha2.Component{{Name: "leader", Replicas: 1}, {Name: "worker", Replicas: 2}},
+			},
+			available: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 5}},
+			claims: []schedulercache.PreemptionClaim{{
+				BindingKey:   "default/high-deployment",
+				Cluster:      "member1",
+				Priority:     100,
+				ResourceNeed: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("4")},
+			}},
+			want: []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 3}},
 		},
 		{
 			name:      "lower priority binding sees deduction on claimed cluster only",
@@ -860,13 +887,6 @@ func (f victimSelectionFunc) SelectVictims(ctx context.Context, req estimatorcli
 }
 
 func TestSelectPreemptionVictims(t *testing.T) {
-	for _, gate := range []featuregate.Feature{features.PriorityBasedScheduling, features.PriorityBasedPreemptiveScheduling} {
-		original := features.FeatureGate.Enabled(gate)
-		require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=true", gate)))
-		t.Cleanup(func() {
-			require.NoError(t, features.FeatureGate.Set(fmt.Sprintf("%s=%t", gate, original)))
-		})
-	}
 	estimators := estimatorclient.GetSelectVictimsEstimators()
 	original := maps.Clone(estimators)
 	clear(estimators)
@@ -875,7 +895,9 @@ func TestSelectPreemptionVictims(t *testing.T) {
 	for _, tt := range []struct {
 		name                     string
 		activeClaim, noEstimator bool
+		missingIndex             bool
 		response                 estimatorclient.VictimSelectionResponse
+		firstClusterErr          error
 		rpcErr                   error
 		wantCalls                int
 		wantPreemption           bool
@@ -883,7 +905,9 @@ func TestSelectPreemptionVictims(t *testing.T) {
 		{name: "selects on the next feasible cluster", response: estimatorclient.VictimSelectionResponse{Feasible: true, SelectedVictims: []types.NamespacedName{{Namespace: "team-a", Name: "low"}}}, wantCalls: 2, wantPreemption: true},
 		{name: "active claim prevents repeating the RPC", activeClaim: true},
 		{name: "estimator unavailable", noEstimator: true},
+		{name: "missing cluster index fails on the first lookup", missingIndex: true},
 		{name: "estimator error", rpcErr: errors.New("timeout"), wantCalls: 2},
+		{name: "next cluster succeeds after timeout", firstClusterErr: context.DeadlineExceeded, response: estimatorclient.VictimSelectionResponse{Feasible: true, SelectedVictims: []types.NamespacedName{{Namespace: "team-a", Name: "low"}}}, wantCalls: 2, wantPreemption: true},
 		{name: "infeasible", wantCalls: 2},
 		{name: "feasible without victims", response: estimatorclient.VictimSelectionResponse{Feasible: true}, wantCalls: 1},
 	} {
@@ -905,7 +929,11 @@ func TestSelectPreemptionVictims(t *testing.T) {
 				rb.Spec.SchedulePriority.Priority = 50
 				rb.Spec.Clusters = low.Spec.Clusters
 			})
-			schedulerCache := schedulercache.NewCache(nil, newBindingClusterIndexer(t, low, high), 0)
+			indexer := newBindingClusterIndexer(t, low, high)
+			if tt.missingIndex {
+				indexer = cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+			}
+			schedulerCache := schedulercache.NewCache(nil, indexer, 0)
 			claims := schedulerCache.PreemptionClaims()
 			if tt.activeClaim {
 				claims.Set(schedulercache.PreemptionClaim{BindingKey: "team-a/preemptor", Cluster: "member1"})
@@ -922,12 +950,18 @@ func TestSelectPreemptionVictims(t *testing.T) {
 					require.Equal(t, "high", req.Candidates[0].Binding.Name)
 					require.Equal(t, []metav1.LabelSelector{*high.Spec.PodSelector}, req.Candidates[0].PodSelectors)
 					if tt.wantPreemption && req.Cluster == "member1" {
-						return estimatorclient.VictimSelectionResponse{}, nil
+						return estimatorclient.VictimSelectionResponse{}, tt.firstClusterErr
 					}
 					return tt.response, tt.rpcErr
 				})
 			}
-			result := SelectPreemptionVictims(context.Background(), preemptor, clusters, schedulerCache)
+			result, err := SelectPreemptionVictims(t.Context(), preemptor, clusters, schedulerCache)
+			if tt.missingIndex {
+				require.ErrorContains(t, err, "member1")
+				require.NotContains(t, err.Error(), "member2")
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tt.wantCalls, calls)
 			require.Equal(t, beforeFirst, claims.ClaimsOnCluster("member1"), "selection must not change claims")
 			require.Equal(t, beforeSecond, claims.ClaimsOnCluster("member2"), "selection must not create a claim")
