@@ -22,6 +22,7 @@ import (
 	"net/http"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -48,8 +49,9 @@ func (v *ValidatingAdmission) Handle(_ context.Context, req admission.Request) a
 	}
 	klog.V(2).Infof("Validating PropagationPolicy(%s/%s) for request: %s", req.Namespace, policy.Name, req.Operation)
 
+	var oldPolicy *policyv1alpha1.PropagationPolicy
 	if req.Operation == admissionv1.Update {
-		oldPolicy := &policyv1alpha1.PropagationPolicy{}
+		oldPolicy = &policyv1alpha1.PropagationPolicy{}
 		err = v.Decoder.DecodeRaw(req.OldObject, oldPolicy)
 		if err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
@@ -60,7 +62,7 @@ func (v *ValidatingAdmission) Handle(_ context.Context, req admission.Request) a
 		}
 	}
 
-	if err = v.validatePolicy(policy, req.Namespace); err != nil {
+	if err = v.validatePolicy(policy, oldPolicy, req.Namespace); err != nil {
 		klog.Error(err)
 		return admission.Denied(err.Error())
 	}
@@ -84,14 +86,21 @@ func (v *ValidatingAdmission) validateUpdate(policy, oldPolicy *policyv1alpha1.P
 	return nil
 }
 
-func (v *ValidatingAdmission) validatePolicy(policy *policyv1alpha1.PropagationPolicy, namespace string) error {
+// validatePolicy validates the policy. oldPolicy is nil unless the request is an update.
+func (v *ValidatingAdmission) validatePolicy(policy, oldPolicy *policyv1alpha1.PropagationPolicy, namespace string) error {
 	if _, exist := policy.Labels[policyv1alpha1.PropagationPolicyPermanentIDLabel]; !exist {
 		err := fmt.Errorf("label %s is required, it should be set by the mutating admission webhook during creation",
 			policyv1alpha1.PropagationPolicyPermanentIDLabel)
 		return err
 	}
 
-	if errs := validation.ValidatePropagationSpec(policy.Spec, namespace); len(errs) != 0 {
+	var errs field.ErrorList
+	if oldPolicy == nil {
+		errs = validation.ValidatePropagationSpec(policy.Spec, namespace)
+	} else {
+		errs = validation.ValidatePropagationSpecUpdate(policy.Spec, oldPolicy.Spec, namespace)
+	}
+	if len(errs) != 0 {
 		return errs.ToAggregate()
 	}
 

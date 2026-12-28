@@ -53,15 +53,51 @@ func ValidatePropagationSpec(spec policyv1alpha1.PropagationSpec, policyNamespac
 	return allErrs
 }
 
-// validateResourceSelectors validates ResourceSelectors before creation or update.
-func validateResourceSelectors(selectors []policyv1alpha1.ResourceSelector, policyNamespace string, fldPath *field.Path) field.ErrorList {
-	if len(policyNamespace) == 0 {
+// ValidatePropagationSpecUpdate validates a PropagationSpec on update.
+// Label selector errors that the old spec already had are ignored, so that a policy stored before its label
+// selectors were validated can still be updated, e.g. to remove its finalizer when it is being deleted.
+// Such errors are still reported once the invalid label selector is changed.
+func ValidatePropagationSpecUpdate(newSpec, oldSpec policyv1alpha1.PropagationSpec, policyNamespace string) field.ErrorList {
+	allErrs := ValidatePropagationSpec(newSpec, policyNamespace)
+	if len(allErrs) == 0 {
 		return nil
+	}
+	return ignorePreexistingLabelSelectorErrors(allErrs, ValidatePropagationSpec(oldSpec, policyNamespace))
+}
+
+// ignorePreexistingLabelSelectorErrors removes the label selector errors in errs that also exist in oldErrs.
+func ignorePreexistingLabelSelectorErrors(errs, oldErrs field.ErrorList) field.ErrorList {
+	preexisting := sets.New[string]()
+	for _, err := range oldErrs {
+		if isLabelSelectorError(err) {
+			preexisting.Insert(err.Error())
+		}
 	}
 
 	var allErrs field.ErrorList
+	for _, err := range errs {
+		if isLabelSelectorError(err) && preexisting.Has(err.Error()) {
+			continue
+		}
+		allErrs = append(allErrs, err)
+	}
+	return allErrs
+}
+
+func isLabelSelectorError(err *field.Error) bool {
+	return strings.Contains(err.Field, ".labelSelector")
+}
+
+// validateResourceSelectors validates ResourceSelectors before creation or update.
+func validateResourceSelectors(selectors []policyv1alpha1.ResourceSelector, policyNamespace string, fldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
 	for index, selector := range selectors {
-		if selector.Namespace != policyNamespace {
+		allErrs = append(allErrs, metav1validation.ValidateLabelSelector(selector.LabelSelector, metav1validation.LabelSelectorValidationOptions{
+			AllowInvalidLabelValueInSelector: false,
+		}, fldPath.Index(index).Child("labelSelector"))...)
+
+		// A cluster-scoped policy (empty policyNamespace) has no namespace to compare against.
+		if len(policyNamespace) != 0 && selector.Namespace != policyNamespace {
 			allErrs = append(allErrs, field.Invalid(fldPath.Index(index).Child("namespace"), selector.Namespace, "namespace of resource selector must be the same as the namespace of the policy"))
 		}
 	}
@@ -175,6 +211,9 @@ func ValidateClusterAffinity(affinity *policyv1alpha1.ClusterAffinity, fldPath *
 	}
 
 	var allErrs field.ErrorList
+	allErrs = append(allErrs, metav1validation.ValidateLabelSelector(affinity.LabelSelector, metav1validation.LabelSelectorValidationOptions{
+		AllowInvalidLabelValueInSelector: false,
+	}, fldPath.Child("labelSelector"))...)
 	err := ValidatePolicyFieldSelector(affinity.FieldSelector)
 	if err != nil {
 		allErrs = append(allErrs, field.Invalid(fldPath.Child("fieldSelector"), affinity.FieldSelector, err.Error()))
