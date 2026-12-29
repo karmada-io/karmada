@@ -189,6 +189,7 @@ func (c *RebalancerController) handleWorkloadRebalance(ctx context.Context, reba
 func (c *RebalancerController) triggerReschedule(ctx context.Context, metadata metav1.ObjectMeta, newStatus *appsv1alpha1.WorkloadRebalancerStatus) (
 	*appsv1alpha1.WorkloadRebalancerStatus, int64) {
 	successNum, retryNum := int64(0), int64(0)
+	triggeredAt := rescheduleTriggerTime(metadata)
 	for i, resource := range newStatus.ObservedWorkloads {
 		if resource.Result == appsv1alpha1.RebalanceSuccessful {
 			successNum++
@@ -207,9 +208,14 @@ func (c *RebalancerController) triggerReschedule(ctx context.Context, metadata m
 				c.recordAndCountRebalancerFailed(&newStatus.ObservedWorkloads[i], &retryNum, err)
 				continue
 			}
+			if needWaitForNewerTrigger(metadata, triggeredAt, binding.Status.LastScheduledTime) {
+				klog.V(4).InfoS("binding was scheduled in the same second, retry later", "resource", resource.Workload)
+				retryNum++
+				continue
+			}
 			// update spec.rescheduleTriggeredAt of referenced fetchTargetRefBindings to trigger a rescheduling
-			if c.needTriggerReschedule(metadata.CreationTimestamp, binding.Spec.RescheduleTriggeredAt) {
-				binding.Spec.RescheduleTriggeredAt = &metadata.CreationTimestamp
+			if c.needTriggerReschedule(triggeredAt, binding.Spec.RescheduleTriggeredAt) {
+				binding.Spec.RescheduleTriggeredAt = triggeredAt.DeepCopy()
 
 				if err := c.Client.Update(ctx, binding); err != nil {
 					klog.ErrorS(err, "update binding for resource failed", "resource", resource.Workload)
@@ -225,9 +231,14 @@ func (c *RebalancerController) triggerReschedule(ctx context.Context, metadata m
 				c.recordAndCountRebalancerFailed(&newStatus.ObservedWorkloads[i], &retryNum, err)
 				continue
 			}
+			if needWaitForNewerTrigger(metadata, triggeredAt, clusterbinding.Status.LastScheduledTime) {
+				klog.V(4).InfoS("cluster binding was scheduled in the same second, retry later", "resource", resource.Workload)
+				retryNum++
+				continue
+			}
 			// update spec.rescheduleTriggeredAt of referenced clusterbinding to trigger a rescheduling
-			if c.needTriggerReschedule(metadata.CreationTimestamp, clusterbinding.Spec.RescheduleTriggeredAt) {
-				clusterbinding.Spec.RescheduleTriggeredAt = &metadata.CreationTimestamp
+			if c.needTriggerReschedule(triggeredAt, clusterbinding.Spec.RescheduleTriggeredAt) {
+				clusterbinding.Spec.RescheduleTriggeredAt = triggeredAt.DeepCopy()
 
 				if err := c.Client.Update(ctx, clusterbinding); err != nil {
 					klog.ErrorS(err, "update cluster binding for resource failed", "resource", resource.Workload)
@@ -244,8 +255,25 @@ func (c *RebalancerController) triggerReschedule(ctx context.Context, metadata m
 	return newStatus, retryNum
 }
 
-func (c *RebalancerController) needTriggerReschedule(creationTimestamp metav1.Time, rescheduleTriggeredAt *metav1.Time) bool {
-	return rescheduleTriggeredAt == nil || creationTimestamp.After(rescheduleTriggeredAt.Time)
+// rescheduleTriggerTime returns the time to write to spec.rescheduleTriggeredAt of the bindings.
+// Workloads added by a later update may have been scheduled after the WorkloadRebalancer was created, and the
+// scheduler ignores a trigger that is older than status.lastScheduledTime, so they can't use the creation time.
+// The current time is truncated to seconds, because that is how it is stored.
+func rescheduleTriggerTime(metadata metav1.ObjectMeta) metav1.Time {
+	if metadata.Generation > 1 {
+		return metav1.Now().Rfc3339Copy()
+	}
+	return metadata.CreationTimestamp
+}
+
+// needWaitForNewerTrigger returns true if the scheduler would ignore triggeredAt, because the workload was scheduled
+// in the same second. It only applies to the current time, since a retry can't make the creation time newer.
+func needWaitForNewerTrigger(metadata metav1.ObjectMeta, triggeredAt metav1.Time, lastScheduledTime *metav1.Time) bool {
+	return metadata.Generation > 1 && lastScheduledTime != nil && !triggeredAt.After(lastScheduledTime.Time)
+}
+
+func (c *RebalancerController) needTriggerReschedule(triggeredAt metav1.Time, rescheduleTriggeredAt *metav1.Time) bool {
+	return rescheduleTriggeredAt == nil || triggeredAt.After(rescheduleTriggeredAt.Time)
 }
 
 func (c *RebalancerController) recordAndCountRebalancerSuccess(resource *appsv1alpha1.ObservedWorkload, successNum *int64) {

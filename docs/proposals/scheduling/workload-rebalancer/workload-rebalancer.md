@@ -409,6 +409,8 @@ status:
 When `spec` filed of WorkloadRebalancer updated, we shall refresh the workload list in `status.observedWorkloads`:
 
 * a new workload added to spec list, just add it into status list too and do the rebalance.
+  Its `rescheduleTriggeredAt` is set to the current time instead of the `CreationTimestamp` of WorkloadRebalancer,
+  since it may have been scheduled after the WorkloadRebalancer was created.
 * a workload deleted from previous spec list, keep it in status list if already success, and remove it if not.
 * a workload is modified, just regard it as deleted an old one and inserted a new one.
 * if the modification only involves a list order adjustment, no additional action, since `observedWorkloads` is arranged in increasing dict order.
