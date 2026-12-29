@@ -326,19 +326,8 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 	go wait.Until(s.worker, time.Second, ctx.Done())
 
-	// Defensive check: schedulerCache is expected to be always initialized.
-	if s.schedulerCache != nil && s.schedulerCache.AssigningResourceBindings() != nil &&
-		features.FeatureGate.Enabled(features.SchedulingOvercommitProtection) {
-		assumptionCache := s.schedulerCache.AssigningResourceBindings()
-		// Periodically clean up stale assumptions in the cache to prevent memory leaks.
-		// This serves as a safety net for assumptions whose normal release path (e.g., Healthy signal)
-		// was never triggered.
-		go wait.Until(func() {
-			removed := assumptionCache.GC()
-			if removed > 0 {
-				klog.V(4).Infof("Assumption cache GC: removed %d expired entries", removed)
-			}
-		}, time.Minute, ctx.Done())
+	if s.schedulerCache != nil {
+		s.schedulerCache.StartGC(ctx)
 	}
 
 	if features.FeatureGate.Enabled(features.PriorityBasedScheduling) {
@@ -393,6 +382,13 @@ func (s *Scheduler) doSchedule(key string) error {
 }
 
 func (s *Scheduler) doScheduleBinding(namespace, name string) (err error) {
+	// Release any previous claim when scheduling finishes or is no longer needed.
+	defer func() {
+		if err == nil && features.PriorityBasedPreemptiveSchedulingEnabled() {
+			s.schedulerCache.PreemptionClaims().ClearBinding(names.NamespacedKey(namespace, name))
+		}
+	}()
+
 	rb, err := s.bindingLister.ResourceBindings(namespace).Get(name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {

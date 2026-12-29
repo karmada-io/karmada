@@ -95,6 +95,15 @@ func (s *Scheduler) addAllEventHandlers() {
 }
 
 func (s *Scheduler) resourceBindingEventFilter(obj any) bool {
+	// If the informer missed a deletion, it may deliver a tombstone. Filter on
+	// the last known binding so meta.Accessor doesn't reject the delete event
+	// before onResourceBindingDelete can release its reservations.
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		if _, ok := tombstone.Obj.(*workv1alpha2.ResourceBinding); !ok {
+			return false
+		}
+		obj = tombstone.Obj
+	}
 	accessor, err := meta.Accessor(obj)
 	if err != nil {
 		return false
@@ -268,6 +277,9 @@ func (s *Scheduler) onResourceBindingDelete(obj any) {
 	}
 
 	bindingKey := names.NamespacedKey(binding.Namespace, binding.Name)
+	if features.PriorityBasedPreemptiveSchedulingEnabled() {
+		s.schedulerCache.PreemptionClaims().ClearBinding(bindingKey)
+	}
 	if features.FeatureGate.Enabled(features.SchedulingOvercommitProtection) {
 		s.schedulerCache.AssigningResourceBindings().ReleaseAssumption(bindingKey)
 	}

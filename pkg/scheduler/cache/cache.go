@@ -17,6 +17,7 @@ limitations under the License.
 package cache
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"time"
@@ -24,11 +25,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
 	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
+	"github.com/karmada-io/karmada/pkg/features"
 	clusterlister "github.com/karmada-io/karmada/pkg/generated/listers/cluster/v1alpha1"
 	"github.com/karmada-io/karmada/pkg/scheduler/framework"
 	"github.com/karmada-io/karmada/pkg/util/names"
@@ -64,6 +67,9 @@ type BindingAssumption struct {
 
 // Cache is an interface for scheduler internal cache.
 type Cache interface {
+	// StartGC starts background cleanup for enabled caches, which runs until ctx is canceled.
+	StartGC(ctx context.Context)
+
 	AddCluster(cluster *clusterv1alpha1.Cluster)
 	UpdateCluster(cluster *clusterv1alpha1.Cluster)
 	DeleteCluster(cluster *clusterv1alpha1.Cluster)
@@ -109,6 +115,31 @@ func NewCache(clusterLister clusterlister.ClusterLister, resourceBindingIndexer 
 			ttl:         assumptionTTL,
 		},
 		preemptionClaims: NewPreemptionClaimStore(nil),
+	}
+}
+
+// StartGC periodically removes expired assumptions and preemption claims.
+//
+// Both are normally released by an event: an assumption when the workload
+// becomes Healthy or the binding is deleted, a preemption claim when the
+// preemptor is scheduled or deleted. Such an event may never happen, e.g. the
+// workload never becomes Healthy or the preemptor stays unschedulable, so each
+// entry also carries a TTL. Readers already skip expired entries; GC only
+// removes them from memory.
+func (c *schedulerCache) StartGC(ctx context.Context) {
+	if features.FeatureGate.Enabled(features.SchedulingOvercommitProtection) && c.assigningResourceBindings != nil {
+		go wait.Until(func() {
+			if removed := c.assigningResourceBindings.GC(); removed > 0 {
+				klog.V(4).Infof("Assumption cache GC: removed %d expired entries", removed)
+			}
+		}, time.Minute, ctx.Done())
+	}
+	if features.PriorityBasedPreemptiveSchedulingEnabled() && c.preemptionClaims != nil {
+		go wait.Until(func() {
+			if removed := c.preemptionClaims.GC(); removed > 0 {
+				klog.V(4).Infof("Preemption claim GC: removed %d expired claims", removed)
+			}
+		}, time.Minute, ctx.Done())
 	}
 }
 

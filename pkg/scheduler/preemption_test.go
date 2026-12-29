@@ -42,9 +42,12 @@ import (
 	estimatorclient "github.com/karmada-io/karmada/pkg/estimator/client"
 	"github.com/karmada-io/karmada/pkg/features"
 	karmadafake "github.com/karmada-io/karmada/pkg/generated/clientset/versioned/fake"
+	clusterlister "github.com/karmada-io/karmada/pkg/generated/listers/cluster/v1alpha1"
+	worklister "github.com/karmada-io/karmada/pkg/generated/listers/work/v1alpha2"
 	schedulercache "github.com/karmada-io/karmada/pkg/scheduler/cache"
 	"github.com/karmada-io/karmada/pkg/scheduler/core"
 	"github.com/karmada-io/karmada/pkg/scheduler/framework"
+	"github.com/karmada-io/karmada/pkg/util"
 	"github.com/karmada-io/karmada/pkg/util/indexregistry"
 	"github.com/karmada-io/karmada/pkg/util/names"
 )
@@ -59,6 +62,144 @@ func preemptionTestBinding(name string, priority int32) *workv1alpha2.ResourceBi
 			PodSelector:      &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
 			Clusters:         []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 2}, {Name: "member2", Replicas: 1}},
 		},
+	}
+}
+
+func TestPreemptionClaimCleanup(t *testing.T) {
+	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedScheduling, true)()
+	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedPreemptiveScheduling, true)()
+
+	for _, tt := range []struct {
+		name        string
+		target      string
+		multi       bool
+		noOp        bool
+		deleteRB    bool
+		tombstone   bool
+		scheduleErr error
+		patchFail   bool
+		statusFail  bool
+		wantErr     string
+	}{
+		{name: "scheduled on claimed cluster", target: "member1"},
+		{name: "scheduled on another cluster", target: "member2"},
+		{name: "scheduled on another cluster after switching to ClusterAffinities", target: "member2", multi: true},
+		{name: "no-op assignment patch releases claim", target: "member1", noOp: true},
+		{name: "preemptor deleted", deleteRB: true},
+		{name: "preemptor deletion tombstone", deleteRB: true, tombstone: true},
+		{name: "failed assignment patch retains claim", target: "member1", patchFail: true, wantErr: "assignment patch failed"},
+		{name: "failed status patch retains claim", target: "member1", statusFail: true, wantErr: "status patch failed"},
+		{name: "no cluster fits releases claim", scheduleErr: &framework.FitError{}},
+		{name: "failed cleanup patch after FitError retains claim", scheduleErr: &framework.FitError{}, patchFail: true, wantErr: "assignment patch failed"},
+		{name: "preemption in progress retains claim", scheduleErr: &framework.PreemptingError{Cluster: "member1"}, wantErr: "member1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rb := preemptionTestBinding("preemptor", 100)
+			rb.Spec.Clusters = nil
+			rb.Spec.Replicas = 1
+			rb.Labels = map[string]string{workv1alpha2.BindingManagedByLabel: "test"}
+			if tt.multi {
+				rb.Spec.Placement.ClusterAffinities = []policyv1alpha1.ClusterAffinityTerm{{
+					AffinityName:    "preferred",
+					ClusterAffinity: policyv1alpha1.ClusterAffinity{ClusterNames: []string{tt.target}},
+				}}
+			}
+			if tt.noOp {
+				rb.Annotations = map[string]string{util.PolicyPlacementAnnotation: "{}"}
+				rb.Spec.Clusters = []workv1alpha2.TargetCluster{{Name: tt.target, Replicas: 1}}
+			}
+			client := karmadafake.NewClientset(rb)
+			s := &Scheduler{
+				schedulerName:  DefaultScheduler,
+				schedulerCache: schedulercache.NewCache(nil, nil, 0),
+				KarmadaClient:  client,
+				eventRecorder:  record.NewFakeRecorder(10),
+			}
+			claims := s.schedulerCache.PreemptionClaims()
+			key := names.NamespacedKey(rb.Namespace, rb.Name)
+			claims.Set(schedulercache.PreemptionClaim{BindingKey: key, Cluster: "member1"})
+			claims.Set(schedulercache.PreemptionClaim{BindingKey: "team-b/preemptor", Cluster: "member1"})
+
+			if tt.deleteRB {
+				var obj any = rb
+				if tt.tombstone {
+					obj = cache.DeletedFinalStateUnknown{Key: key, Obj: rb}
+				}
+				require.True(t, s.resourceBindingEventFilter(obj))
+				s.onResourceBindingDelete(obj)
+			} else {
+				indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+				require.NoError(t, indexer.Add(rb))
+				s.bindingLister = worklister.NewResourceBindingLister(indexer)
+				s.Algorithm = &mockAlgorithm{scheduleFunc: func(context.Context, *workv1alpha2.ResourceBindingSpec, *workv1alpha2.ResourceBindingStatus, *core.ScheduleAlgorithmOption) (core.ScheduleResult, error) {
+					if tt.scheduleErr != nil {
+						return core.ScheduleResult{}, tt.scheduleErr
+					}
+					return core.ScheduleResult{SuggestedClusters: []workv1alpha2.TargetCluster{{Name: tt.target, Replicas: 1}}}, nil
+				}}
+				client.PrependReactor("patch", "resourcebindings", func(action clienttesting.Action) (bool, runtime.Object, error) {
+					if action.GetSubresource() == "status" && tt.statusFail {
+						return true, nil, errors.New("status patch failed")
+					}
+					if action.GetSubresource() == "" && (tt.patchFail || tt.noOp) {
+						return true, nil, errors.New("assignment patch failed")
+					}
+					return false, nil, nil
+				})
+				err := s.doScheduleBinding(rb.Namespace, rb.Name)
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			require.Equal(t, tt.wantErr != "", claims.HasClaimOnCluster(key, "member1"))
+			require.True(t, claims.HasClaimOnCluster("team-b/preemptor", "member1"))
+		})
+	}
+}
+
+func TestPreemptionClaimCleanupWhenSchedulingSkipped(t *testing.T) {
+	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedScheduling, true)()
+	defer setFeatureGateDuringTest(t, features.FeatureGate, features.PriorityBasedPreemptiveScheduling, true)()
+
+	rb := preemptionTestBinding("preemptor", 100)
+	// The scale-up from two to four replicas was reverted before the retry.
+	rb.Spec.Replicas = 2
+	rb.Spec.Clusters = []workv1alpha2.TargetCluster{{Name: "member1", Replicas: 2}}
+	rb.Spec.Placement.ReplicaScheduling = &policyv1alpha1.ReplicaSchedulingStrategy{ReplicaSchedulingType: policyv1alpha1.ReplicaSchedulingTypeDivided}
+	placement, err := json.Marshal(rb.Spec.Placement)
+	require.NoError(t, err)
+	rb.Annotations = map[string]string{util.PolicyPlacementAnnotation: string(placement)}
+	deleting := rb.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+
+	for _, tt := range []struct {
+		name    string
+		binding *workv1alpha2.ResourceBinding
+	}{
+		{name: "scale-up reverted", binding: rb},
+		{name: "binding deleting", binding: deleting},
+		{name: "binding not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+			if tt.binding != nil {
+				require.NoError(t, indexer.Add(tt.binding))
+			}
+			s := &Scheduler{
+				bindingLister:  worklister.NewResourceBindingLister(indexer),
+				clusterLister:  clusterlister.NewClusterLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})),
+				schedulerCache: schedulercache.NewCache(nil, nil, 0),
+				eventRecorder:  record.NewFakeRecorder(2),
+			}
+			claims := s.schedulerCache.PreemptionClaims()
+			key := names.NamespacedKey(rb.Namespace, rb.Name)
+			claims.Set(schedulercache.PreemptionClaim{BindingKey: key, Cluster: "member1"})
+			require.NoError(t, s.doScheduleBinding(rb.Namespace, rb.Name))
+			require.False(t, claims.HasClaimOnCluster(key, "member1"))
+		})
 	}
 }
 
