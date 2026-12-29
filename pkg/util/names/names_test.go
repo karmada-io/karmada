@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	hashutil "github.com/karmada-io/karmada/pkg/util/hash"
 )
@@ -306,16 +307,41 @@ func TestGenerateDerivedServiceName(t *testing.T) {
 		expected    string
 	}{
 		{
-			name:        "",
+			name:        "short name",
 			serviceName: "service",
 			expected:    "derived-service",
+		},
+		{
+			name:        "longest name that fits without shortening",
+			serviceName: strings.Repeat("a", 55),
+			expected:    "derived-" + strings.Repeat("a", 55),
+		},
+		{
+			name:        "first name that needs shortening",
+			serviceName: strings.Repeat("a", 56),
+			expected:    "derived--" + strings.Repeat("a", 37) + "-b35439a4ac6f0948",
+		},
+		{
+			name:        "longest valid service name",
+			serviceName: strings.Repeat("a", 63),
+			expected:    "derived--" + strings.Repeat("a", 37) + "-7d3e74a05d7db15b",
 		},
 	}
 	for _, test := range tests {
 		got := GenerateDerivedServiceName(test.serviceName)
+		if errs := validation.IsDNS1035Label(got); len(errs) != 0 {
+			t.Errorf("Test %s produced an invalid service name %q: %v", test.name, got, errs)
+		}
 		if got != test.expected {
 			t.Errorf("Test %s failed: expected %v, but got %v", test.name, test.expected, got)
 		}
+	}
+}
+
+func TestGenerateDerivedServiceNameSharedPrefix(t *testing.T) {
+	prefix := strings.Repeat("a", 62)
+	if GenerateDerivedServiceName(prefix+"b") == GenerateDerivedServiceName(prefix+"c") {
+		t.Error("derived names should differ when only the last character differs")
 	}
 }
 

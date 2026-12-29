@@ -17,11 +17,13 @@ limitations under the License.
 package names
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"hash/fnv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	hashutil "github.com/karmada-io/karmada/pkg/util/hash"
 )
@@ -172,7 +174,18 @@ func GenerateEndpointSliceName(endpointSliceName string, cluster string) string 
 
 // GenerateDerivedServiceName generates the service name derived from ServiceImport.
 func GenerateDerivedServiceName(serviceName string) string {
-	return fmt.Sprintf("%s-%s", derivedServicePrefix, serviceName)
+	name := derivedServicePrefix + "-" + serviceName
+	if len(name) <= validation.DNS1035LabelMaxLength {
+		return name
+	}
+
+	// A valid Service name cannot start with a hyphen, so the extra hyphen
+	// keeps shortened names distinct from all names using the original format.
+	const prefix = derivedServicePrefix + "--"
+	sum := sha256.Sum256([]byte(serviceName))
+	suffix := fmt.Sprintf("-%x", sum[:8])
+	keep := validation.DNS1035LabelMaxLength - len(prefix) - len(suffix)
+	return prefix + serviceName[:keep] + suffix
 }
 
 // GenerateEstimatorServiceName generates the gRPC scheduler estimator service name which belongs to a cluster.
