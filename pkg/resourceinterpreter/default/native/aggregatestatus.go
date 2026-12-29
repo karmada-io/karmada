@@ -655,9 +655,6 @@ func aggregatePodDisruptionBudgetStatus(object *unstructured.Unstructured, aggre
 		meta.SetStatusCondition(&newStatus.Conditions, *condition)
 	}
 
-	// Keep reflect.DeepEqual instead of equality.Semantic.DeepEqual, which treats
-	// nil and empty slices and maps as equal. That would return the input as is
-	// and preserve a raw shape such as conditions: [] with absent zero counters.
 	if reflect.DeepEqual(pdb.Status, *newStatus) {
 		klog.V(3).Infof("ignore update pdb(%s/%s) status as up to date", pdb.Namespace, pdb.Name)
 		return object, nil
