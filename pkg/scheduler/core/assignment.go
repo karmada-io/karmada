@@ -86,7 +86,9 @@ type assignState struct {
 	// the number of assignable replicas and is generally used as dynamic weight.
 	availableClusters []workv1alpha2.TargetCluster
 	// availableReplicas is the number of replicas that can be assigned in this round. It is calculated from availableClusters.
-	availableReplicas int32
+	// It is an int64 because the sum of per-cluster available replicas can exceed math.MaxInt32, for example when
+	// each cluster reports math.MaxInt32 as its boundary.
+	availableReplicas int64
 
 	// targetReplicas is the replicas that we need to schedule in this round
 	targetReplicas int32
@@ -143,7 +145,10 @@ func (as *assignState) buildScheduledClusters() {
 
 func (as *assignState) buildAvailableClusters(c calculator) {
 	as.availableClusters = c(as.candidates, as.spec)
-	as.availableReplicas = util.GetSumOfReplicas(as.availableClusters)
+	as.availableReplicas = 0
+	for i := range as.availableClusters {
+		as.availableReplicas += int64(as.availableClusters[i].Replicas)
+	}
 }
 
 // resortAvailableClusters is used to make sure scheduledClusters are at the front of availableClusters

@@ -74,7 +74,7 @@ func getStaticWeightInfoList(clusters []spreadconstraint.ClusterDetailInfo, weig
 
 // dynamicDivideReplicas assigns a total number of replicas to the selected clusters by preference according to the resource.
 func dynamicDivideReplicas(state *assignState) ([]workv1alpha2.TargetCluster, error) {
-	if state.availableReplicas < state.targetReplicas {
+	if state.availableReplicas < int64(state.targetReplicas) {
 		candidates := make([]*clusterv1alpha1.Cluster, len(state.candidates))
 		for i, candidate := range state.candidates {
 			candidates[i] = candidate.Cluster

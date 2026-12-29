@@ -18,11 +18,14 @@ package core
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -976,5 +979,54 @@ func Test_assignByDynamicStrategy_InsufficientCapacityErrorPreserved(t *testing.
 	var capacityErr *framework.InsufficientCapacityError
 	if !errors.As(err, &capacityErr) {
 		t.Errorf("assignByDynamicStrategy() error type not preserved: errors.As(*InsufficientCapacityError) = false, error = %v", err)
+	}
+}
+
+func Test_assignByDynamicStrategy_FreshScaleZeroReplicas(t *testing.T) {
+	// For a workload with 0 replicas, calAvailableReplicas skips the estimators and
+	// reports math.MaxInt32 available replicas for every candidate cluster.
+	newCandidates := func() []spreadconstraint.ClusterDetailInfo {
+		return []spreadconstraint.ClusterDetailInfo{
+			{Name: ClusterMember1, Cluster: helper.NewCluster(ClusterMember1), AllocatableReplicas: math.MaxInt32},
+			{Name: ClusterMember2, Cluster: helper.NewCluster(ClusterMember2), AllocatableReplicas: math.MaxInt32},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		strategy *policyv1alpha1.ReplicaSchedulingStrategy
+	}{
+		{name: "dynamic weighted", strategy: dynamicWeightStrategy},
+		{name: "aggregated", strategy: aggregatedStrategy},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := &workv1alpha2.ResourceBindingSpec{
+				Replicas: 0,
+				ReplicaRequirements: &workv1alpha2.ReplicaRequirements{
+					ResourceRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+				},
+				Placement: &policyv1alpha1.Placement{
+					ReplicaScheduling: tt.strategy,
+				},
+				// A manually triggered rescheduling selects the Fresh assignment mode.
+				RescheduleTriggeredAt: &metav1.Time{Time: time.Now()},
+			}
+			status := &workv1alpha2.ResourceBindingStatus{
+				LastScheduledTime: &metav1.Time{Time: time.Now().Add(-time.Hour)},
+			}
+
+			state := newAssignState(newCandidates(), spec, status)
+			if state.assignmentMode != Fresh {
+				t.Fatalf("expected assignment mode %s, got %s", Fresh, state.assignmentMode)
+			}
+			got, err := assignByDynamicStrategy(state)
+			if err != nil {
+				t.Fatalf("assignByDynamicStrategy() unexpected error: %v", err)
+			}
+			if sum := util.GetSumOfReplicas(got); sum != 0 {
+				t.Errorf("assignByDynamicStrategy() assigned %d replicas, want 0, result: %v", sum, got)
+			}
+		})
 	}
 }
