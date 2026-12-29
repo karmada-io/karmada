@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -617,8 +618,14 @@ var _ = ginkgo.Describe("[resource-status collection] resource status collection
 
 					klog.Infof("PodDisruptionBudget(%s/%s) Disruption Allowed: %d, wanted: %d", pdbNamespace, pdbName, currentPodDisruptionBudget.Status.DisruptionsAllowed, wantedDisruptionAllowed)
 					klog.Infof("PodDisruptionBudget(%s/%s) Expected Pods: %d, wanted: %d", pdbNamespace, pdbName, currentPodDisruptionBudget.Status.ExpectedPods, wantedExpectedPods)
+					cond := meta.FindStatusCondition(currentPodDisruptionBudget.Status.Conditions, policyv1.DisruptionAllowedCondition)
+					klog.Infof("PodDisruptionBudget(%s/%s) DisruptionAllowed condition: %+v", pdbNamespace, pdbName, cond)
 					if currentPodDisruptionBudget.Status.DisruptionsAllowed == wantedDisruptionAllowed &&
-						currentPodDisruptionBudget.Status.ExpectedPods == wantedExpectedPods {
+						currentPodDisruptionBudget.Status.ExpectedPods == wantedExpectedPods &&
+						cond != nil &&
+						cond.Status == metav1.ConditionTrue &&
+						cond.Reason == policyv1.SufficientPodsReason &&
+						cond.ObservedGeneration == 0 {
 						return true, nil
 					}
 
