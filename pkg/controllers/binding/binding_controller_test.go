@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha1 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -444,5 +445,42 @@ func TestResourceBindingController_removeFinalizer(t *testing.T) {
 				t.Errorf("ClusterResourceBindingController.removeFinalizer() = %v, want %v", result, tt.want)
 			}
 		})
+	}
+}
+
+func TestResourceBindingController_newClusterFunc(t *testing.T) {
+	bindings := []*workv1alpha2.ResourceBinding{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "scheduled", Namespace: "default"},
+			Spec:       workv1alpha2.ResourceBindingSpec{Clusters: []workv1alpha2.TargetCluster{{Name: "member1"}}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "required-by", Namespace: "test"},
+			Spec: workv1alpha2.ResourceBindingSpec{RequiredBy: []workv1alpha2.BindingSnapshot{
+				{Namespace: "test", Name: "parent", Clusters: []workv1alpha2.TargetCluster{{Name: "member1"}}},
+			}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-cluster", Namespace: "default"},
+			Spec:       workv1alpha2.ResourceBindingSpec{Clusters: []workv1alpha2.TargetCluster{{Name: "member2"}}},
+		},
+	}
+	c, err := makeFakeRBCByResource(nil)
+	if err != nil {
+		t.Fatalf("makeFakeRBCByResource %v", err)
+	}
+	for _, rb := range bindings {
+		if err := c.Client.Create(context.Background(), rb); err != nil {
+			t.Fatalf("create rb %v", err)
+		}
+	}
+
+	got := c.newClusterFunc()(context.Background(), &clusterv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "member1"}})
+	want := []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Namespace: "default", Name: "scheduled"}},
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "required-by"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("newClusterFunc() = %v, want %v", got, want)
 	}
 }
