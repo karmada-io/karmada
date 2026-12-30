@@ -1577,6 +1577,69 @@ func Test_aggregateHorizontalPodAutoscalerStatus(t *testing.T) {
 	}
 }
 
+func Test_aggregateHorizontalPodAutoscalerStatusConditions(t *testing.T) {
+	t1 := metav1.NewTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	t2 := metav1.NewTime(time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC))
+	hpa, _ := helper.ToUnstructured(&autoscalingv2.HorizontalPodAutoscaler{
+		TypeMeta: metav1.TypeMeta{Kind: "HorizontalPodAutoscaler", APIVersion: autoscalingv2.SchemeGroupVersion.String()},
+	})
+	healthy := func(at metav1.Time) []autoscalingv2.HorizontalPodAutoscalerCondition {
+		return []autoscalingv2.HorizontalPodAutoscalerCondition{
+			{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, LastTransitionTime: at, Reason: "ReadyForNewScale", Message: "recommended size matches current size"},
+			{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionTrue, LastTransitionTime: at, Reason: "ValidMetricFound", Message: "the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)"},
+			{Type: autoscalingv2.ScalingLimited, Status: corev1.ConditionFalse, LastTransitionTime: at, Reason: "DesiredWithinRange", Message: "the desired count is within the acceptable range"},
+		}
+	}
+	failing := []autoscalingv2.HorizontalPodAutoscalerCondition{
+		{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, LastTransitionTime: t2, Reason: "SucceededGetScale", Message: "the HPA controller was able to get the target's current scale"},
+		{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, LastTransitionTime: t2, Reason: "FailedGetResourceMetric", Message: "the HPA was unable to compute the replica count: no metrics returned from resource metrics API"},
+	}
+	member := func(conditions []autoscalingv2.HorizontalPodAutoscalerCondition) *runtime.RawExtension {
+		raw, _ := helper.BuildStatusRawExtension(autoscalingv2.HorizontalPodAutoscalerStatus{CurrentReplicas: 2, DesiredReplicas: 2, Conditions: conditions})
+		return raw
+	}
+
+	tests := []struct {
+		name  string
+		items []workv1alpha2.AggregatedStatusItem
+		want  []autoscalingv2.HorizontalPodAutoscalerCondition
+	}{
+		{
+			name: "all members healthy",
+			items: []workv1alpha2.AggregatedStatusItem{
+				{ClusterName: "member1", Status: member(healthy(t1)), Applied: true},
+				{ClusterName: "member2", Status: member(healthy(t2)), Applied: true},
+			},
+			want: healthy(t1),
+		},
+		{
+			name: "one member cannot compute metrics",
+			items: []workv1alpha2.AggregatedStatusItem{
+				{ClusterName: "member1", Status: member(healthy(t1)), Applied: true},
+				{ClusterName: "member2", Status: member(failing), Applied: true},
+			},
+			want: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				healthy(t1)[0],
+				{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, LastTransitionTime: t2, Reason: "FailedGetResourceMetric", Message: "cluster(member2): the HPA was unable to compute the replica count: no metrics returned from resource metrics API"},
+				healthy(t1)[2],
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := aggregateHorizontalPodAutoscalerStatus(hpa, tt.items)
+			require.NoError(t, err)
+			gotHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+			require.NoError(t, helper.ConvertToTypedObject(got, gotHPA))
+			for i := range gotHPA.Status.Conditions {
+				gotHPA.Status.Conditions[i].LastTransitionTime = metav1.NewTime(gotHPA.Status.Conditions[i].LastTransitionTime.UTC())
+			}
+			assert.Equal(t, int32(4), gotHPA.Status.CurrentReplicas)
+			assert.Equal(t, tt.want, gotHPA.Status.Conditions)
+		})
+	}
+}
+
 func Test_getAllDefaultAggregateStatusInterpreter(t *testing.T) {
 	expectedKinds := []schema.GroupVersionKind{
 		{Group: "apps", Version: "v1", Kind: "Deployment"},
