@@ -866,3 +866,105 @@ func TestController_onDelete(t *testing.T) {
 		assert.Equal(t, 0, len(ch))
 	})
 }
+
+// Unjoining a push-mode cluster that is not ready must not be blocked by Works
+// that preserve their resources: the member cluster can't be reached to strip
+// Karmada's metadata, and the non-preserving path already skips it.
+func TestExecutionController_PreserveOnDeletionDoesNotBlockUnjoinOfUnreadyCluster(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+		w.Spec.PreserveResourcesOnDeletion = new(true)
+	})
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+	now := metav1.Now()
+	cluster.SetDeletionTimestamp(&now)
+	cluster.SetFinalizers([]string{util.ClusterControllerFinalizer})
+
+	pod := testhelper.NewPod(podNamespace, podName)
+	pod.SetLabels(map[string]string{util.ManagedByKarmadaLabel: util.ManagedByKarmadaLabelValue})
+	restMapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	restMapper.Add(corev1.SchemeGroupVersion.WithKind(pod.Kind), meta.RESTScopeNamespace)
+	clientScheme := gclient.NewSchema()
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(clientScheme).
+		WithObjects(cluster, work).
+		WithStatusSubresource(work).
+		WithRESTMapper(restMapper).
+		WithInterceptorFuncs(withGVKInterceptor(clientScheme)).
+		Build()
+
+	// The informer still holds the last known object, but the cluster is unreachable.
+	dynamicClientSet := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, pod)
+	podGVR := corev1.SchemeGroupVersion.WithResource("pods")
+	informerManager := genericmanager.NewMultiClusterInformerManager(t.Context(), fedinformer.StripUnusedFields)
+	informerManager.ForCluster(cluster.Name, dynamicClientSet, 0).Lister(podGVR)
+	informerManager.Start(cluster.Name)
+	t.Cleanup(func() { informerManager.Stop(cluster.Name) })
+	if synced := informerManager.WaitForCacheSyncWithTimeout(cluster.Name, 10*time.Second); !synced[podGVR] {
+		t.Fatalf("pod cache of cluster %s did not sync", cluster.Name)
+	}
+	dynamicClientSet.PrependReactor("*", "*", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, fmt.Errorf("dial tcp 10.0.0.1:6443: connect: connection refused")
+	})
+	clusterClientSetFunc := func(string, client.Client, *util.ClientOption) (*util.DynamicClusterClient, error) {
+		return &util.DynamicClusterClient{ClusterName: clusterName, DynamicClientSet: dynamicClientSet}, nil
+	}
+	c := Controller{
+		Client:          fakeClient,
+		InformerManager: informerManager,
+		EventRecorder:   record.NewFakeRecorder(10),
+		RESTMapper:      restMapper,
+		ObjectWatcher: objectwatcher.NewObjectWatcher(fakeClient, restMapper, clusterClientSetFunc, nil,
+			FakeResourceInterpreter{DefaultInterpreter: native.NewDefaultInterpreter()}, informerManager),
+	}
+
+	req := controllerruntime.Request{NamespacedName: types.NamespacedName{Namespace: work.Namespace, Name: work.Name}}
+	_, err := c.Reconcile(context.Background(), req)
+	assert.NoError(t, err)
+
+	got := &workv1alpha1.Work{}
+	err = c.Client.Get(context.Background(), req.NamespacedName, got)
+	assert.True(t, apierrors.IsNotFound(err), "work should be gone once its finalizer is removed, got err=%v finalizers=%v", err, got.Finalizers)
+}
+
+// A cluster can be marked unready while its API server still answers. Outside of
+// unjoin, a Work that preserves its resources should still try to strip Karmada's
+// metadata from them rather than wait for the cluster to become ready.
+func TestExecutionController_PreserveOnDeletionCleansUpWhenClusterUnreadyButNotRemoved(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+		w.Spec.PreserveResourcesOnDeletion = new(true)
+	})
+	c := newController(work, record.NewFakeRecorder(10))
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+
+	assert.NoError(t, c.handleWorkDelete(context.Background(), work, cluster))
+
+	_, err := c.InformerManager.GetSingleClusterManager(clusterName).GetClient().
+		Resource(corev1.SchemeGroupVersion.WithResource("pods")).Namespace(podNamespace).
+		Get(context.Background(), podName, metav1.GetOptions{})
+	assert.NoError(t, err, "preserved pod should still exist")
+}
+
+// Works that delete their resources still have to wait for an unready cluster that
+// is not being unjoined, otherwise the member objects would be left behind.
+func TestExecutionController_DeletionWaitsForUnreadyCluster(t *testing.T) {
+	work := newWork(func(w *workv1alpha1.Work) {
+		now := metav1.Now()
+		w.SetDeletionTimestamp(&now)
+		w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+	})
+	c := newController(work, record.NewFakeRecorder(10))
+	cluster := newCluster(clusterName, clusterv1alpha1.ClusterConditionReady, metav1.ConditionFalse)
+
+	assert.ErrorContains(t, c.handleWorkDelete(context.Background(), work, cluster), "not ready")
+
+	_, err := c.InformerManager.GetSingleClusterManager(clusterName).GetClient().
+		Resource(corev1.SchemeGroupVersion.WithResource("pods")).Namespace(podNamespace).
+		Get(context.Background(), podName, metav1.GetOptions{})
+	assert.NoError(t, err, "pod should not be deleted while the cluster is unready")
+}
