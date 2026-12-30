@@ -43,14 +43,24 @@ type clusterConditionStore struct {
 
 func (c *clusterConditionStore) thresholdAdjustedReadyCondition(cluster *clusterv1alpha1.Cluster, observedReadyCondition *metav1.Condition) *metav1.Condition {
 	saved := c.get(cluster.Name)
-	if saved == nil {
-		// the cluster is just joined
-		c.update(cluster.Name, &clusterData{
-			readyCondition: observedReadyCondition.Status,
-		})
-		return observedReadyCondition
-	}
 	curReadyCondition := meta.FindStatusCondition(cluster.Status.Conditions, clusterv1alpha1.ClusterConditionReady)
+	if saved == nil {
+		if curReadyCondition == nil {
+			// the cluster is just joined
+			c.update(cluster.Name, &clusterData{
+				readyCondition: observedReadyCondition.Status,
+			})
+			return observedReadyCondition
+		}
+		// The cache is empty but the cluster already has a ready condition,
+		// e.g. after the controller restarted. Seed the cache from it so the
+		// thresholds still apply.
+		saved = &clusterData{
+			readyCondition:     curReadyCondition.Status,
+			thresholdStartTime: curReadyCondition.LastTransitionTime.Time,
+		}
+		c.update(cluster.Name, saved)
+	}
 	if curReadyCondition == nil {
 		return observedReadyCondition
 	}
