@@ -384,6 +384,7 @@ func reflectHorizontalPodAutoscalerStatus(object *unstructured.Unstructured) (*r
 	grabStatus := autoscalingv2.HorizontalPodAutoscalerStatus{
 		CurrentReplicas: hpaStatus.CurrentReplicas,
 		DesiredReplicas: hpaStatus.DesiredReplicas,
+		Conditions:      hpaStatus.Conditions,
 	}
 	return helper.BuildStatusRawExtension(grabStatus)
 }
