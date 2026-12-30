@@ -24,6 +24,7 @@ import (
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/errors"
@@ -31,7 +32,10 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	configv1alpha1 "github.com/karmada-io/karmada/pkg/apis/config/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -48,6 +52,41 @@ const (
 	// requeueIntervalForDirectlyPurge is the requeue interval for binding when there are works in clusters with PurgeMode 'Directly'.
 	requeueIntervalForDirectlyPurge = 5 * time.Second
 )
+
+// clusterOverrideTargetChanged passes Cluster updates that can change which override rules
+// select the cluster (see util.ClusterMatches): labels, provider, region and zones.
+// Works already in the cluster must be rebuilt then, as no other binding change follows.
+var clusterOverrideTargetChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldCluster, okOld := e.ObjectOld.(*clusterv1alpha1.Cluster)
+		newCluster, okNew := e.ObjectNew.(*clusterv1alpha1.Cluster)
+		if !okOld || !okNew {
+			return false
+		}
+		return !equality.Semantic.DeepEqual(oldCluster.Labels, newCluster.Labels) ||
+			oldCluster.Spec.Provider != newCluster.Spec.Provider ||
+			oldCluster.Spec.Region != newCluster.Spec.Region ||
+			!slices.Equal(oldCluster.Spec.Zones, newCluster.Spec.Zones)
+	},
+}
+
+// bindingTargetsCluster tells if the binding has, or will have, a Work in the cluster.
+func bindingTargetsCluster(spec *workv1alpha2.ResourceBindingSpec, clusterName string) bool {
+	if spec.TargetContains(clusterName) {
+		return true
+	}
+	for _, requiredBy := range spec.RequiredBy {
+		for _, target := range requiredBy.Clusters {
+			if target.Name == clusterName {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // ensureWork ensure Work to be created or updated.
 func ensureWork(
