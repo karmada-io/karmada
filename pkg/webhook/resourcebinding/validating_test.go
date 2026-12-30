@@ -1206,3 +1206,114 @@ func TestAreResourceListsEqual(t *testing.T) {
 		})
 	}
 }
+
+// TestValidatingAdmission_Handle_UsageAboveLimit covers a namespace whose usage is
+// already above spec.overall, for example after the limit was lowered. Changes that
+// lower usage must be admitted so that users can get back under the limit; changes
+// that raise usage must still be denied.
+func TestValidatingAdmission_Handle_UsageAboveLimit(t *testing.T) {
+	cpuPerReplica := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("100m"),
+		corev1.ResourceMemory: resource.MustParse("100Mi"),
+	}
+	rbWithReplicas := func(replicas int32, requests corev1.ResourceList) *workv1alpha2.ResourceBinding {
+		return makeTestRB("quota-ns", "rb", WithClusters([]workv1alpha2.TargetCluster{{Name: "m1", Replicas: replicas}}), WithReplicaRequirements(requests))
+	}
+
+	tests := []struct {
+		name        string
+		oldRB       *workv1alpha2.ResourceBinding
+		newRB       *workv1alpha2.ResourceBinding
+		limits      corev1.ResourceList
+		used        corev1.ResourceList
+		wantAllowed bool
+		wantUsed    corev1.ResourceList
+	}{
+		{
+			name:        "scale down that stays above the limit is allowed",
+			oldRB:       rbWithReplicas(4, cpuPerReplica),
+			newRB:       rbWithReplicas(2, cpuPerReplica),
+			limits:      corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+			used:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")},
+			wantAllowed: true,
+			wantUsed:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")},
+		},
+		{
+			name:        "scale up above the limit is denied",
+			oldRB:       rbWithReplicas(4, cpuPerReplica),
+			newRB:       rbWithReplicas(5, cpuPerReplica),
+			limits:      corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+			used:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")},
+			wantAllowed: false,
+			wantUsed:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")},
+		},
+		{
+			name: "moving a failed cluster to the graceful eviction tasks is allowed",
+			oldRB: makeTestRB("quota-ns", "rb", WithReplicaRequirements(cpuPerReplica),
+				WithClusters([]workv1alpha2.TargetCluster{{Name: "m1", Replicas: 4}, {Name: "m2", Replicas: 4}})),
+			newRB: func() *workv1alpha2.ResourceBinding {
+				rb := makeTestRB("quota-ns", "rb", WithReplicaRequirements(cpuPerReplica),
+					WithClusters([]workv1alpha2.TargetCluster{{Name: "m2", Replicas: 4}}))
+				rb.Spec.GracefulEvictionTasks = []workv1alpha2.GracefulEvictionTask{{
+					FromCluster: "m1",
+					Replicas:    new(int32(4)),
+					Producer:    workv1alpha2.EvictionProducerTaintManager,
+					Reason:      workv1alpha2.EvictionReasonTaintUntolerated,
+				}}
+				return rb
+			}(),
+			limits:      corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")},
+			used:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1200m")},
+			wantAllowed: true,
+			wantUsed:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("800m")},
+		},
+		{
+			name:  "lowering cpu is allowed when memory, which does not grow, is above its limit",
+			oldRB: rbWithReplicas(2, cpuPerReplica),
+			newRB: rbWithReplicas(2, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("100Mi")}),
+			limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
+				corev1.ResourceMemory: resource.MustParse("100Mi"),
+			},
+			used: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("200m"),
+				corev1.ResourceMemory: resource.MustParse("200Mi"),
+			},
+			wantAllowed: true,
+			wantUsed: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("100m"),
+				corev1.ResourceMemory: resource.MustParse("200Mi"),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			originalFeatureGates := features.FeatureGate.DeepCopy()
+			t.Cleanup(func() { features.FeatureGate = originalFeatureGates })
+			if err := features.FeatureGate.Set(fmt.Sprintf("%s=true", features.FederatedQuotaEnforcement)); err != nil {
+				t.Fatal(err)
+			}
+
+			frq := makeTestFRQ("quota-ns", "frq", WithOverallLimits(tt.limits), WithOverallUsed(tt.used))
+			fakeClient := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(frq).
+				WithStatusSubresource(&policyv1alpha1.FederatedResourceQuota{}).Build()
+			v := ValidatingAdmission{Client: fakeClient, Decoder: &fakeDecoder{decodeObj: tt.newRB, rawDecodedObj: tt.oldRB}}
+			req := newAdmissionRequestBuilder(t, admissionv1.Update, "quota-ns", "rb", "above-limit").
+				WithObject(tt.newRB).WithOldObject(tt.oldRB).Build()
+
+			got := v.Handle(context.Background(), req)
+			if got.Allowed != tt.wantAllowed {
+				t.Fatalf("Handle() allowed = %v, want %v; result: %+v", got.Allowed, tt.wantAllowed, got.Result)
+			}
+
+			gotFRQ := &policyv1alpha1.FederatedResourceQuota{}
+			if err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(frq), gotFRQ); err != nil {
+				t.Fatal(err)
+			}
+			if !areResourceListsEqual(gotFRQ.Status.OverallUsed, tt.wantUsed) {
+				t.Errorf("status.overallUsed = %v, want %v", gotFRQ.Status.OverallUsed, tt.wantUsed)
+			}
+		})
+	}
+}
