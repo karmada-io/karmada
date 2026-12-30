@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -865,4 +866,82 @@ func TestController_onDelete(t *testing.T) {
 		c.onDelete(toolscache.DeletedFinalStateUnknown{Key: "k", Obj: nil})
 		assert.Equal(t, 0, len(ch))
 	})
+}
+
+// The informer can lag behind the member cluster, e.g. right after the resource was
+// created. A cache miss alone must not make the controller give up the Work, or the
+// resource is left in the member cluster with nothing to clean it up.
+func TestExecutionController_DeletesResourceMissingFromCache(t *testing.T) {
+	podGVR := corev1.SchemeGroupVersion.WithResource("pods")
+	managed := map[string]string{util.ManagedByKarmadaLabel: util.ManagedByKarmadaLabelValue}
+
+	tests := []struct {
+		name          string
+		podLabels     map[string]string // labels of the pod in the member cluster
+		podExists     bool
+		getErr        error
+		wantErr       bool
+		wantPodExists bool
+		wantWorkGone  bool
+	}{
+		{name: "managed resource is deleted", podExists: true, podLabels: managed, wantWorkGone: true},
+		{name: "unmanaged resource is kept", podExists: true, wantPodExists: true, wantWorkGone: true},
+		{name: "resource is really gone", wantWorkGone: true},
+		{
+			name: "work is kept when the member cluster can't be checked", podExists: true, podLabels: managed,
+			getErr: apierrors.NewServiceUnavailable("try again"), wantErr: true, wantPodExists: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			work := newWork(func(w *workv1alpha1.Work) {
+				now := metav1.Now()
+				w.SetDeletionTimestamp(&now)
+				w.SetFinalizers([]string{util.ExecutionControllerFinalizer})
+			})
+			c := newController(work, record.NewFakeRecorder(10))
+
+			// Replace the informer with one that is synced but never receives watch events.
+			member := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+			member.PrependWatchReactor("*", func(clienttesting.Action) (bool, watch.Interface, error) {
+				return true, watch.NewFake(), nil
+			})
+			informerManager := genericmanager.NewMultiClusterInformerManager(t.Context(), fedinformer.StripUnusedFields)
+			informerManager.ForCluster(clusterName, member, 0).Lister(podGVR)
+			informerManager.Start(clusterName)
+			t.Cleanup(func() { informerManager.Stop(clusterName) })
+			if synced := informerManager.WaitForCacheSyncWithTimeout(clusterName, 10*time.Second); !synced[podGVR] {
+				t.Fatal("pod cache did not sync")
+			}
+			c.InformerManager = informerManager
+			c.ObjectWatcher = objectwatcher.NewObjectWatcher(c.Client, c.RESTMapper,
+				func(string, client.Client, *util.ClientOption) (*util.DynamicClusterClient, error) {
+					return &util.DynamicClusterClient{ClusterName: clusterName, DynamicClientSet: member}, nil
+				}, nil, FakeResourceInterpreter{DefaultInterpreter: native.NewDefaultInterpreter()}, informerManager)
+
+			if tt.podExists {
+				pod := testhelper.NewPod(podNamespace, podName)
+				pod.SetLabels(tt.podLabels)
+				obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
+				assert.NoError(t, err)
+				assert.NoError(t, member.Tracker().Create(podGVR, &unstructured.Unstructured{Object: obj}, podNamespace))
+			}
+			if tt.getErr != nil {
+				member.PrependReactor("get", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tt.getErr
+				})
+			}
+
+			req := controllerruntime.Request{NamespacedName: types.NamespacedName{Namespace: work.Namespace, Name: work.Name}}
+			_, err := c.Reconcile(context.Background(), req)
+			assert.Equal(t, tt.wantErr, err != nil, "Reconcile() error = %v", err)
+
+			_, err = member.Tracker().Get(podGVR, podNamespace, podName)
+			assert.Equal(t, tt.wantPodExists, err == nil, "pod in member cluster: err = %v", err)
+
+			err = c.Client.Get(context.Background(), req.NamespacedName, &workv1alpha1.Work{})
+			assert.Equal(t, tt.wantWorkGone, apierrors.IsNotFound(err), "work: err = %v", err)
+		})
+	}
 }

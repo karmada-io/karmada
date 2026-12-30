@@ -213,17 +213,12 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 		return err
 	}
 
-	clusterObj, err := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		klog.Errorf("Failed to get the resource(kind=%s, %s/%s) from the member cluster %s, err is %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
-		return err
+	clusterObj, cacheErr := helper.GetObjectFromCache(o.RESTMapper, o.InformerManager, fedKey)
+	if cacheErr != nil && !apierrors.IsNotFound(cacheErr) {
+		return cacheErr
 	}
-
-	// Avoid deleting resources that are not managed by Karmada.
-	if !o.isManagedResource(clusterObj) {
+	// Cached unmanaged resources must remain a no-op even when member credentials are unavailable.
+	if cacheErr == nil && !o.isManagedResource(clusterObj) {
 		klog.Infof("Abort deleting the resource(kind=%s, %s/%s) which exists in the member cluster %s but is not managed by Karmada.", clusterObj.GetKind(), clusterObj.GetNamespace(), clusterObj.GetName(), clusterName)
 		return nil
 	}
@@ -238,6 +233,25 @@ func (o *objectWatcherImpl) Delete(ctx context.Context, clusterName string, desi
 	if err != nil {
 		klog.Errorf("Failed to delete the resource(kind=%s, %s/%s) in the cluster %s as mapping GVK to GVR failed: %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
 		return err
+	}
+
+	if apierrors.IsNotFound(cacheErr) {
+		// The cache may lag behind the member cluster. Check the member cluster directly before
+		// concluding that the resource is gone, as nothing would clean it up afterwards.
+		clusterObj, err = dynamicClusterClient.DynamicClientSet.Resource(gvr).Namespace(desireObj.GetNamespace()).Get(ctx, desireObj.GetName(), metav1.GetOptions{})
+	}
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		klog.Errorf("Failed to get the resource(kind=%s, %s/%s) from the member cluster %s, err is %v", desireObj.GetKind(), desireObj.GetNamespace(), desireObj.GetName(), clusterName, err)
+		return err
+	}
+
+	// Avoid deleting resources that are not managed by Karmada.
+	if !o.isManagedResource(clusterObj) {
+		klog.Infof("Abort deleting the resource(kind=%s, %s/%s) which exists in the member cluster %s but is not managed by Karmada.", clusterObj.GetKind(), clusterObj.GetNamespace(), clusterObj.GetName(), clusterName)
+		return nil
 	}
 
 	// Set deletion strategy to background explicitly even though it's the default strategy for most of the resources.
