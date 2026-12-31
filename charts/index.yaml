@@ -2,6 +2,26 @@ apiVersion: v1
 entries:
   karmada:
   - apiVersion: v2
+    appVersion: v1.20.0
+    created: "2026-12-31T07:19:30.541410634Z"
+    dependencies:
+    - name: common
+      repository: https://charts.bitnami.com/bitnami
+      version: 2.x.x
+    description: A Helm chart for karmada
+    digest: 4b9f53ca2e635e0fad8fcd88777db1a9705dd959319ef913698859f5fa06672e
+    kubeVersion: '>= 1.16.0-0'
+    maintainers:
+    - email: qazwsx0939059006@gmail.com
+      name: seanlaii
+    - email: m17799853869@163.com
+      name: zhzhuang-zju
+    name: karmada
+    type: application
+    urls:
+    - https://github.com/karmada-io/karmada/releases/download/v1.20.0/karmada-chart-v1.20.0.tgz
+    version: v1.20.0
+  - apiVersion: v2
     appVersion: v1.19.0
     created: "2026-08-31T13:09:29.55025222Z"
     dependencies:
@@ -543,6 +563,26 @@ entries:
     version: v1.2.0
   karmada-operator:
   - apiVersion: v2
+    appVersion: v1.20.0
+    created: "2026-12-31T07:19:30.994900208Z"
+    dependencies:
+    - name: common
+      repository: https://charts.bitnami.com/bitnami
+      version: 2.x.x
+    description: A Helm chart for karmada-operator
+    digest: c38dad6dfc41eb7b765a2b599b12f634569e786a9d4cc32fc936b2dc5c451055
+    kubeVersion: '>= 1.16.0-0'
+    maintainers:
+    - email: qazwsx0939059006@gmail.com
+      name: seanlaii
+    - email: m17799853869@163.com
+      name: zhzhuang-zju
+    name: karmada-operator
+    type: application
+    urls:
+    - https://github.com/karmada-io/karmada/releases/download/v1.20.0/karmada-operator-chart-v1.20.0.tgz
+    version: v1.20.0
+  - apiVersion: v2
     appVersion: v1.19.0
     created: "2026-08-31T13:09:29.829150375Z"
     dependencies:
@@ -902,4 +942,4 @@ entries:
     urls:
     - https://github.com/karmada-io/karmada/releases/download/v1.8.0/karmada-operator-chart-v1.8.0.tgz
     version: v1.8.0
-generated: "2026-08-31T13:09:29.823231479Z"
+generated: "2026-12-31T07:19:30.989780431Z"
