@@ -2,18 +2,24 @@
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 **Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
 
-- [v1.19.2](#v1192)
-  - [Downloads for v1.19.2](#downloads-for-v1192)
-  - [Changelog since v1.19.1](#changelog-since-v1191)
+- [v1.19.3](#v1193)
+  - [Downloads for v1.19.3](#downloads-for-v1193)
+  - [Changelog since v1.19.2](#changelog-since-v1192)
     - [Changes by Kind](#changes-by-kind)
     - [Bug Fixes](#bug-fixes)
     - [Others](#others)
-- [v1.19.1](#v1191)
-  - [Downloads for v1.19.1](#downloads-for-v1191)
-  - [Changelog since v1.19.0](#changelog-since-v1190)
+- [v1.19.2](#v1192)
+  - [Downloads for v1.19.2](#downloads-for-v1192)
+  - [Changelog since v1.19.1](#changelog-since-v1191)
     - [Changes by Kind](#changes-by-kind-1)
     - [Bug Fixes](#bug-fixes-1)
     - [Others](#others-1)
+- [v1.19.1](#v1191)
+  - [Downloads for v1.19.1](#downloads-for-v1191)
+  - [Changelog since v1.19.0](#changelog-since-v1190)
+    - [Changes by Kind](#changes-by-kind-2)
+    - [Bug Fixes](#bug-fixes-2)
+    - [Others](#others-2)
 - [v1.19.0](#v1190)
   - [Downloads for v1.19.0](#downloads-for-v1190)
   - [Urgent Update Notes](#urgent-update-notes)
@@ -26,7 +32,7 @@
     - [API Changes](#api-changes)
     - [Features & Enhancements](#features--enhancements)
     - [Deprecation](#deprecation)
-    - [Bug Fixes](#bug-fixes-2)
+    - [Bug Fixes](#bug-fixes-3)
     - [Security](#security)
   - [Other](#other)
     - [Dependencies](#dependencies)
@@ -38,11 +44,11 @@
   - [Downloads for v1.19.0-rc.0](#downloads-for-v1190-rc0)
   - [Changelog since v1.19.0-beta.0](#changelog-since-v1190-beta0)
   - [Urgent Update Notes](#urgent-update-notes-1)
-  - [Changes by Kind](#changes-by-kind-2)
+  - [Changes by Kind](#changes-by-kind-3)
     - [API Changes](#api-changes-1)
     - [Features & Enhancements](#features--enhancements-1)
     - [Deprecation](#deprecation-1)
-    - [Bug Fixes](#bug-fixes-3)
+    - [Bug Fixes](#bug-fixes-4)
     - [Security](#security-1)
   - [Other](#other-1)
     - [Dependencies](#dependencies-1)
@@ -53,11 +59,11 @@
   - [Downloads for v1.19.0-beta.0](#downloads-for-v1190-beta0)
   - [Changelog since v1.19.0-alpha.1](#changelog-since-v1190-alpha1)
   - [Urgent Update Notes](#urgent-update-notes-2)
-  - [Changes by Kind](#changes-by-kind-3)
+  - [Changes by Kind](#changes-by-kind-4)
     - [API Changes](#api-changes-2)
     - [Features & Enhancements](#features--enhancements-2)
     - [Deprecation](#deprecation-2)
-    - [Bug Fixes](#bug-fixes-4)
+    - [Bug Fixes](#bug-fixes-5)
     - [Security](#security-2)
   - [Other](#other-2)
     - [Dependencies](#dependencies-2)
@@ -68,11 +74,11 @@
   - [Downloads for v1.19.0-alpha.1](#downloads-for-v1190-alpha1)
   - [Changelog since v1.19.0-alpha.0](#changelog-since-v1190-alpha0)
   - [Urgent Update Notes](#urgent-update-notes-3)
-  - [Changes by Kind](#changes-by-kind-4)
+  - [Changes by Kind](#changes-by-kind-5)
     - [API Changes](#api-changes-3)
     - [Features & Enhancements](#features--enhancements-3)
     - [Deprecation](#deprecation-3)
-    - [Bug Fixes](#bug-fixes-5)
+    - [Bug Fixes](#bug-fixes-6)
     - [Security](#security-3)
   - [Other](#other-3)
     - [Dependencies](#dependencies-3)
@@ -81,6 +87,21 @@
     - [Performance](#performance-3)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# v1.19.3
+## Downloads for v1.19.3
+
+Download v1.19.3 from the [v1.19.3 release page](https://github.com/karmada-io/karmada/releases/tag/v1.19.3).
+
+## Changelog since v1.19.2
+
+### Changes by Kind
+
+### Bug Fixes
+None.
+
+### Others
+- `Karmada`: Upgraded the Alpine base image from `alpine:3.24.4` to `alpine:3.25.1` to address security concerns. ([#8181](https://github.com/karmada-io/karmada/pull/8181), [#8208](https://github.com/karmada-io/karmada/pull/8208), @dependabot)
 
 # v1.19.2
 ## Downloads for v1.19.2
