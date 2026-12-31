@@ -21,10 +21,11 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 	_ "time/tzdata" // import tzdata to support time zone parsing, this is needed by function time.LoadLocation
 
-	"github.com/adhocore/gronx"
+	"github.com/robfig/cron/v3"
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -100,10 +101,18 @@ func validateCronFederatedHPARules(rules []autoscalingv1alpha1.CronFederatedHPAR
 		}
 		ruleNameSet.Insert(rule.Name)
 
-		// Validate cron format
-		cronValidator := gronx.New()
-		if !cronValidator.IsValid(rule.Schedule) {
-			errs = append(errs, field.Invalid(fldPath.Index(index).Child("schedule"), rule.Schedule, "invalid cron format"))
+		// Validate cron format with the parser that the controller uses to schedule
+		// the rule, so that a schedule accepted here can also be run by the controller.
+		// Like CronJob validation in Kubernetes, the time zone must be set in the
+		// timeZone field and not with TZ or CRON_TZ in the schedule. This is checked
+		// first because the parser panics on some malformed TZ prefixes, such as "TZ=0".
+		// gocron prefixes the schedule with "CRON_TZ=<location> " before parsing it,
+		// so the parser ignores the spaces around the schedule; validate the trimmed
+		// schedule to match.
+		if strings.Contains(rule.Schedule, "TZ") {
+			errs = append(errs, field.Invalid(fldPath.Index(index).Child("schedule"), rule.Schedule, "cannot use TZ or CRON_TZ in schedule, use timeZone field instead"))
+		} else if _, err := cron.ParseStandard(strings.TrimSpace(rule.Schedule)); err != nil {
+			errs = append(errs, field.Invalid(fldPath.Index(index).Child("schedule"), rule.Schedule, fmt.Sprintf("invalid cron format: %v", err)))
 		}
 
 		// Validate timezone
