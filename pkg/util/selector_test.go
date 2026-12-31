@@ -18,6 +18,7 @@ package util
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -301,6 +302,249 @@ func TestResourceSelectorPriority(t *testing.T) {
 				t.Errorf("ResourceSelectorPriority() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCompileResourceSelector(t *testing.T) {
+	invalidLabelSelector := &metav1.LabelSelector{MatchLabels: map[string]string{"": "bar"}}
+
+	tests := []struct {
+		name         string
+		selector     policyv1alpha1.ResourceSelector
+		apiVersion   string
+		kind         string
+		namespace    string
+		resourceName string
+		objectLabels labels.Set
+		wantErr      bool
+		want         ImplicitPriority
+	}{
+		{
+			name: "name match ignores label selector",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod", Namespace: "default", Name: "test",
+				LabelSelector: invalidLabelSelector,
+			},
+			apiVersion: "v1", kind: "Pod", namespace: "default", resourceName: "test",
+			want: PriorityMatchName,
+		},
+		{
+			name: "name mismatch",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod", Name: "test",
+			},
+			apiVersion: "v1", kind: "Pod", resourceName: "other",
+			want: PriorityMisMatch,
+		},
+		{
+			name: "nil label selector matches all",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod",
+			},
+			apiVersion: "v1", kind: "Pod",
+			want: PriorityMatchAll,
+		},
+		{
+			name: "empty label selector matches all with match all priority",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod", LabelSelector: &metav1.LabelSelector{},
+			},
+			apiVersion: "v1", kind: "Pod",
+			want: PriorityMatchAll,
+		},
+		{
+			name: "label selector match",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod",
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": "bar"}},
+			},
+			apiVersion: "v1", kind: "Pod", objectLabels: labels.Set{"foo": "bar"},
+			want: PriorityMatchLabelSelector,
+		},
+		{
+			name: "label selector mismatch",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod",
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": "bar"}},
+			},
+			apiVersion: "v1", kind: "Pod", objectLabels: labels.Set{"foo": "other"},
+			want: PriorityMisMatch,
+		},
+		{
+			name: "invalid label selector",
+			selector: policyv1alpha1.ResourceSelector{
+				APIVersion: "v1", Kind: "Pod", LabelSelector: invalidLabelSelector,
+			},
+			apiVersion: "v1", kind: "Pod",
+			wantErr: true,
+			want:    PriorityMisMatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			compiled, err := CompileResourceSelector(tt.selector)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("CompileResourceSelector() expected error, got nil")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("CompileResourceSelector() unexpected error: %v", err)
+				}
+				if got := compiled.Priority(tt.resourceName, tt.objectLabels); got != tt.want {
+					t.Errorf("ResourceSelectorMatcher.Priority() = %v, want %v", got, tt.want)
+				}
+			}
+
+			resource := &unstructured.Unstructured{}
+			resource.SetAPIVersion(tt.apiVersion)
+			resource.SetKind(tt.kind)
+			resource.SetNamespace(tt.namespace)
+			resource.SetName(tt.resourceName)
+			resource.SetLabels(tt.objectLabels)
+			if got := ResourceSelectorPriority(resource, tt.selector); got != tt.want {
+				t.Errorf("ResourceSelectorPriority() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func compileResourceSelector(t *testing.T, selector policyv1alpha1.ResourceSelector) ResourceSelectorMatcher {
+	t.Helper()
+	matcher, err := CompileResourceSelector(selector)
+	if err != nil {
+		t.Fatalf("CompileResourceSelector() unexpected error: %v", err)
+	}
+	return matcher
+}
+
+func TestResourceSelectorMatcherAddMergesSelectors(t *testing.T) {
+	nameA := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "a"})
+	nameB := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "b"})
+	labelProd := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}})
+	labelDev := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "dev"}}})
+
+	var merged ResourceSelectorMatcher
+	merged.Add(nameA)
+	merged.Add(nameA)
+	merged.Add(nameB)
+	merged.Add(labelProd)
+	merged.Add(labelProd)
+	merged.Add(labelDev)
+
+	if merged.MatchesAll() {
+		t.Fatal("merged matcher unexpectedly matches all")
+	}
+	if len(merged.labels) != 2 {
+		t.Fatalf("merged matcher has %d label selectors, want 2; duplicate selectors must be dropped", len(merged.labels))
+	}
+	if got := merged.Names(); len(got) != 2 || !slices.Contains(got, "a") || !slices.Contains(got, "b") {
+		t.Fatalf("merged.Names() = %v, want the names a and b without duplicates", got)
+	}
+	if !merged.NeedsScan() {
+		t.Fatal("merged matcher with label selectors must need a bucket scan")
+	}
+}
+
+func TestResourceSelectorMatcherAddAndMatch(t *testing.T) {
+	nameA := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "a"})
+	nameB := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "b"})
+	labelProd := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}})
+	labelDev := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "dev"}}})
+
+	var merged ResourceSelectorMatcher
+	merged.Add(nameA)
+	merged.Add(nameA)
+	merged.Add(nameB)
+	merged.Add(labelProd)
+	merged.Add(labelProd)
+	merged.Add(labelDev)
+
+	if !merged.Matches("a", nil) || !merged.Matches("b", nil) {
+		t.Fatal("merged matcher must match every name selector")
+	}
+	if merged.Matches("c", nil) {
+		t.Fatal("merged matcher unexpectedly matched an unlisted name")
+	}
+	if got := merged.Priority("a", nil); got != PriorityMatchName {
+		t.Fatalf("merged.Priority() for a name selector = %v, want %v", got, PriorityMatchName)
+	}
+	if !merged.Matches("other", labels.Set{"env": "prod"}) || !merged.Matches("other", labels.Set{"env": "dev"}) {
+		t.Fatal("merged matcher must match any label selector")
+	}
+	if got := merged.Priority("other", labels.Set{"env": "prod"}); got != PriorityMatchLabelSelector {
+		t.Fatalf("merged.Priority() for a label selector = %v, want %v", got, PriorityMatchLabelSelector)
+	}
+	if merged.Matches("other", labels.Set{"env": "test"}) {
+		t.Fatal("merged matcher unexpectedly matched unrelated labels")
+	}
+	if got := merged.Priority("other", labels.Set{"env": "test"}); got != PriorityMisMatch {
+		t.Fatalf("merged.Priority() for unrelated labels = %v, want %v", got, PriorityMisMatch)
+	}
+}
+
+func TestResourceSelectorMatcherSingleSelector(t *testing.T) {
+	nameA := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "a"})
+	labelProd := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}})
+
+	if !nameA.Matches("a", nil) || nameA.Matches("other", labels.Set{"env": "prod"}) {
+		t.Fatal("name-only matcher must only match the listed name")
+	}
+	if got := nameA.Names(); len(got) != 1 || got[0] != "a" || nameA.NeedsScan() {
+		t.Fatalf("name-only matcher Names() = %v, NeedsScan() = %v; want [a] and no scan", got, nameA.NeedsScan())
+	}
+	if !labelProd.Matches("other", labels.Set{"env": "prod"}) || labelProd.Matches("a", nil) {
+		t.Fatal("label matcher must match by labels only")
+	}
+	if len(labelProd.Names()) != 0 || !labelProd.NeedsScan() {
+		t.Fatalf("label matcher Names() = %v, NeedsScan() = %v; want no names and a required scan", labelProd.Names(), labelProd.NeedsScan())
+	}
+}
+
+func TestResourceSelectorMatcherEmptyLabelSelector(t *testing.T) {
+	nameA := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "a"})
+	labelProd := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}})
+	empty := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{}})
+	if !empty.MatchesAll() || empty.Priority("", nil) != PriorityMatchAll {
+		t.Fatalf("empty label selector must match all with match all priority, got matchesAll=%v priority=%v",
+			empty.MatchesAll(), empty.Priority("", nil))
+	}
+	if len(empty.Names()) != 0 || !empty.NeedsScan() {
+		t.Fatalf("empty label matcher Names() = %v, NeedsScan() = %v; want no names and a required scan", empty.Names(), empty.NeedsScan())
+	}
+	var emptyMerged ResourceSelectorMatcher
+	emptyMerged.Add(nameA)
+	emptyMerged.Add(labelProd)
+	emptyMerged.Add(empty)
+	if !emptyMerged.MatchesAll() || len(emptyMerged.names) != 0 || len(emptyMerged.labels) != 0 {
+		t.Fatalf("empty label selector must absorb other selectors, got names=%v labels=%d", emptyMerged.names, len(emptyMerged.labels))
+	}
+	if !emptyMerged.Matches("missing", nil) || !emptyMerged.Matches("other", labels.Set{"env": "test"}) {
+		t.Fatal("matcher absorbed by empty label selector must match everything")
+	}
+	if len(emptyMerged.Names()) != 0 || !emptyMerged.NeedsScan() {
+		t.Fatalf("matcher absorbed by empty label selector Names() = %v, NeedsScan() = %v; want no names and a required scan",
+			emptyMerged.Names(), emptyMerged.NeedsScan())
+	}
+}
+
+func TestResourceSelectorMatcherMatchAllSelector(t *testing.T) {
+	nameA := compileResourceSelector(t, policyv1alpha1.ResourceSelector{Name: "a"})
+	labelProd := compileResourceSelector(t, policyv1alpha1.ResourceSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}})
+	matchAll := compileResourceSelector(t, policyv1alpha1.ResourceSelector{})
+	var matchAllMerged ResourceSelectorMatcher
+	matchAllMerged.Add(nameA)
+	matchAllMerged.Add(labelProd)
+	matchAllMerged.Add(matchAll)
+	if !matchAllMerged.MatchesAll() || len(matchAllMerged.names) != 0 || len(matchAllMerged.labels) != 0 {
+		t.Fatalf("match-all selector must absorb other selectors, got names=%v labels=%d", matchAllMerged.names, len(matchAllMerged.labels))
+	}
+	if !matchAllMerged.Matches("missing", nil) || matchAllMerged.Priority("missing", nil) != PriorityMatchAll {
+		t.Fatal("matcher absorbed by match-all selector must match everything with match-all priority")
+	}
+	if len(matchAllMerged.Names()) != 0 || !matchAllMerged.NeedsScan() {
+		t.Fatalf("matcher absorbed by match-all selector Names() = %v, NeedsScan() = %v; want no names and a required scan",
+			matchAllMerged.Names(), matchAllMerged.NeedsScan())
 	}
 }
 

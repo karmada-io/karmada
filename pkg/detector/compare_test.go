@@ -690,6 +690,132 @@ func Test_getHighestPriorityPropagationPolicies(t *testing.T) {
 						}}},
 			},
 		},
+		{
+			name: "equal explicit priority: label selector policy wins over explicit empty label selector with match-all priority",
+			args: args{
+				policies: []*policyv1alpha1.PropagationPolicy{
+					{
+						ObjectMeta: metav1.ObjectMeta{Name: "a-match-all", Namespace: "test"},
+						Spec: policyv1alpha1.PropagationSpec{
+							Priority: func() *int32 {
+								p := int32(1)
+								return &p
+							}(),
+							ResourceSelectors: []policyv1alpha1.ResourceSelector{
+								{
+									APIVersion:    "apps/v1",
+									Kind:          "Deployment",
+									Namespace:     "test",
+									LabelSelector: &metav1.LabelSelector{},
+								}}},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Name: "z-label", Namespace: "test"},
+						Spec: policyv1alpha1.PropagationSpec{
+							Priority: func() *int32 {
+								p := int32(1)
+								return &p
+							}(),
+							ResourceSelectors: []policyv1alpha1.ResourceSelector{
+								{
+									APIVersion:    "apps/v1",
+									Kind:          "Deployment",
+									Namespace:     "test",
+									LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}},
+								}}},
+					},
+				},
+				resource: &unstructured.Unstructured{
+					Object: map[string]any{
+						"apiVersion": "apps/v1",
+						"kind":       "Deployment",
+						"metadata": map[string]any{
+							"name":      "nginx",
+							"namespace": "test",
+							"labels": map[string]any{
+								"app": "nginx",
+							}}}},
+				objectKey: keys.ClusterWideKey{Kind: "Deployment", Namespace: "test", Name: "nginx"},
+			},
+			want: &policyv1alpha1.PropagationPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "z-label", Namespace: "test"},
+				Spec: policyv1alpha1.PropagationSpec{
+					Priority: func() *int32 {
+						p := int32(1)
+						return &p
+					}(),
+					ResourceSelectors: []policyv1alpha1.ResourceSelector{
+						{
+							APIVersion:    "apps/v1",
+							Kind:          "Deployment",
+							Namespace:     "test",
+							LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}},
+						}}},
+			},
+		},
+		{
+			name: "explicit empty label selector matches resource without matching labels as match-all",
+			args: args{
+				policies: []*policyv1alpha1.PropagationPolicy{
+					{
+						ObjectMeta: metav1.ObjectMeta{Name: "a-match-all", Namespace: "test"},
+						Spec: policyv1alpha1.PropagationSpec{
+							Priority: func() *int32 {
+								p := int32(1)
+								return &p
+							}(),
+							ResourceSelectors: []policyv1alpha1.ResourceSelector{
+								{
+									APIVersion:    "apps/v1",
+									Kind:          "Deployment",
+									Namespace:     "test",
+									LabelSelector: &metav1.LabelSelector{},
+								}}},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Name: "b-label", Namespace: "test"},
+						Spec: policyv1alpha1.PropagationSpec{
+							Priority: func() *int32 {
+								p := int32(1)
+								return &p
+							}(),
+							ResourceSelectors: []policyv1alpha1.ResourceSelector{
+								{
+									APIVersion:    "apps/v1",
+									Kind:          "Deployment",
+									Namespace:     "test",
+									LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}},
+								}}},
+					},
+				},
+				resource: &unstructured.Unstructured{
+					Object: map[string]any{
+						"apiVersion": "apps/v1",
+						"kind":       "Deployment",
+						"metadata": map[string]any{
+							"name":      "nginx",
+							"namespace": "test",
+							"labels": map[string]any{
+								"app": "other",
+							}}}},
+				objectKey: keys.ClusterWideKey{Kind: "Deployment", Namespace: "test", Name: "nginx"},
+			},
+			want: &policyv1alpha1.PropagationPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "a-match-all", Namespace: "test"},
+				Spec: policyv1alpha1.PropagationSpec{
+					Priority: func() *int32 {
+						p := int32(1)
+						return &p
+					}(),
+					ResourceSelectors: []policyv1alpha1.ResourceSelector{
+						{
+							APIVersion:    "apps/v1",
+							Kind:          "Deployment",
+							Namespace:     "test",
+							LabelSelector: &metav1.LabelSelector{},
+						}}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
