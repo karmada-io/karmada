@@ -179,12 +179,9 @@ helm uninstall karmada -n karmada-system
 
 The command removes all the Kubernetes components associated with the chart and deletes the release.
 
-> **Note**: There are some RBAC resources that are used by the `preJob` that can not be deleted by the `uninstall` command above. You might have to clean them manually with tools like `kubectl`.  You can clean them by commands:
+> **Note**: The command does not delete the `karmada-system` namespace. Delete it manually if you no longer need it:
 
 ```console
-kubectl delete sa/karmada-hook-job -nkarmada-system
-kubectl delete clusterRole/karmada-hook-job
-kubectl delete clusterRoleBinding/karmada-hook-job
 kubectl delete ns karmada-system
 ```
 
