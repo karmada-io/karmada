@@ -26,6 +26,10 @@ desiredObj:
                   limits:
                     cpu: 1
                     memory: 512Mi
+  # Clear timestamps from a previous aggregation when there are no member reports.
+  status:
+    completionTime: "2025-10-13T11:48:12Z"
+    lastReconcileTime: "2025-10-13T11:48:11Z"
 statusItems: []
 operation: AggregateStatus
 output:
@@ -226,6 +230,8 @@ desiredObj:
                   limits:
                     cpu: 1
                     memory: 512Mi
+  status:
+    completionTime: "2025-10-13T11:48:10Z"
 statusItems:
   - applied: true
     clusterName: member1
@@ -367,6 +373,9 @@ desiredObj:
                   limits:
                     cpu: 1
                     memory: 512Mi
+  # A previously completed job now has a running member.
+  status:
+    completionTime: "2025-10-13T11:48:12Z"
 statusItems:
   - applied: true
     clusterName: member1

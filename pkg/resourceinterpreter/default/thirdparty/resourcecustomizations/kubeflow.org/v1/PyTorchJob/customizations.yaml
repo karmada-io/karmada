@@ -105,10 +105,13 @@ spec:
             desiredObj.status = {}
           end
         
+          -- The template may still have a completion time from a previous aggregation.
+          desiredObj.status.completionTime = nil
+
           -- If no member cluster status, initialize default status
           if statusItems == nil or #statusItems == 0 then
             desiredObj.status.startTime = nil
-            desiredObj.status.completionTime = nil
+            desiredObj.status.lastReconcileTime = nil
             desiredObj.status.replicaStatuses = {}
             desiredObj.status.conditions = {}
             return desiredObj
