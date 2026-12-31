@@ -218,6 +218,22 @@ func (c *Controller) syncCluster(ctx context.Context, cluster *clusterv1alpha1.C
 }
 
 func (c *Controller) removeCluster(ctx context.Context, cluster *clusterv1alpha1.Cluster) (controllerruntime.Result, error) {
+	// Wait for all Works in a ready Pull-mode cluster's execution space to be
+	// finalized before deleting the namespace, otherwise deleting the namespace
+	// removes the agent's Role/RoleBinding and deadlocks Work finalization.
+	if cluster.Spec.SyncMode == clusterv1alpha1.Pull && util.IsClusterReady(&cluster.Status) {
+		worksRemaining, err := c.cleanupWorksInExecutionSpace(ctx, names.GenerateExecutionSpaceName(cluster.Name))
+		if err != nil {
+			klog.ErrorS(err, "Failed to cleanup works in execution space", "cluster", cluster.Name)
+			c.EventRecorder.Event(cluster, corev1.EventTypeWarning, events.EventReasonRemoveExecutionSpaceFailed, err.Error())
+			return controllerruntime.Result{}, err
+		}
+		if worksRemaining {
+			klog.InfoS("Requeuing operation until works in execution space are deleted", "cluster", cluster.Name)
+			return controllerruntime.Result{RequeueAfter: c.CleanupCheckInterval}, nil
+		}
+	}
+
 	if err := c.removeExecutionSpace(ctx, cluster); err != nil {
 		klog.ErrorS(err, "Failed to remove execution space", "cluster", cluster.Name)
 		c.EventRecorder.Event(cluster, corev1.EventTypeWarning, events.EventReasonRemoveExecutionSpaceFailed, err.Error())
@@ -312,6 +328,35 @@ func (c *Controller) ExecutionSpaceExistForCluster(ctx context.Context, clusterN
 	if err != nil {
 		klog.ErrorS(err, "Failed to get execution space", "namespace", executionSpaceName)
 		return false, err
+	}
+	return true, nil
+}
+
+// cleanupWorksInExecutionSpace deletes any non-terminating Works in the execution space
+// and reports whether any Works remain to be finalized.
+func (c *Controller) cleanupWorksInExecutionSpace(ctx context.Context, executionSpaceName string) (bool, error) {
+	workList := &workv1alpha1.WorkList{}
+	if err := c.Client.List(ctx, workList, &client.ListOptions{
+		Namespace: executionSpaceName,
+	}); err != nil {
+		return false, err
+	}
+	if len(workList.Items) == 0 {
+		return false, nil
+	}
+
+	var errs []error
+	for i := range workList.Items {
+		work := &workList.Items[i]
+		if !work.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if err := c.Client.Delete(ctx, work); err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("failed to delete work %s/%s: %w", executionSpaceName, work.Name, err))
+		}
+	}
+	if err := utilerrors.NewAggregate(errs); err != nil {
+		return true, err
 	}
 	return true, nil
 }
