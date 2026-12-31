@@ -367,6 +367,13 @@ func (c *Controller) tryCreateOrUpdateWorkload(ctx context.Context, clusterName 
 		return nil
 	}
 
+	// Creating a replacement while the previous object is terminating would
+	// overwrite the deleting object. Wait for it to disappear before creating
+	// the new object.
+	if !clusterObj.GetDeletionTimestamp().IsZero() {
+		return fmt.Errorf("resource(kind=%s, %s/%s) is being deleted in cluster %s", workload.GetKind(), workload.GetNamespace(), workload.GetName(), clusterName)
+	}
+
 	operationResult, err := c.ObjectWatcher.Update(ctx, clusterName, workload, clusterObj)
 	metrics.CountUpdateResourceToCluster(err, workload.GetAPIVersion(), workload.GetKind(), clusterName, string(operationResult))
 	if err != nil {
