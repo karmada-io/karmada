@@ -34,7 +34,7 @@ func TestKarmadaClientSet(t *testing.T) {
 	}{
 		{
 			name:     "returns the configured clientset",
-			setup:    func(tf *TestFactory) {},
+			setup:    func(*TestFactory) {},
 			wantSame: true,
 		},
 		{
