@@ -68,6 +68,16 @@ func TestValidate(t *testing.T) {
 			errMsg:   "invalid cluster name",
 		},
 		{
+			name: "Validate_WithInvalidClusterLabels_InvalidLabels",
+			joinOpts: &CommandJoinOption{
+				ClusterName:   "cluster1",
+				ClusterLabels: map[string]string{"invalid key": "value"},
+			},
+			args:    []string{"cluster1"},
+			wantErr: true,
+			errMsg:  "invalid cluster labels",
+		},
+		{
 			name: "Validate_WithNameSpaceKarmadaSystem_WarningIssuedAndValidated",
 			joinOpts: &CommandJoinOption{
 				ClusterName:      "cluster1",
@@ -144,6 +154,7 @@ func TestRunJoinCluster(t *testing.T) {
 			name: "RunJoinCluster_RegisterClusterInControllerPlane_ClusterRegisteredInControllerPlane",
 			joinOpts: &CommandJoinOption{
 				ClusterNamespace: options.DefaultKarmadaClusterNamespace,
+				ClusterLabels:    map[string]string{"env": "test", "team": "platform"},
 			},
 			controlPlaneRestCfg: &rest.Config{},
 			clusterCfg:          &rest.Config{},
@@ -300,6 +311,10 @@ func verifyJoinCluster(karmadaClient karmadaclientset.Interface, controlKubeClie
 
 	if cluster.Spec.ID != string(clusterID) {
 		return fmt.Errorf("expected cluster ID to be %s, but got %s", string(clusterID), cluster.Spec.ID)
+	}
+
+	if !reflect.DeepEqual(cluster.Labels, opts.ClusterLabels) {
+		return fmt.Errorf("expected cluster labels %v, but got %v", opts.ClusterLabels, cluster.Labels)
 	}
 
 	secretRefExpected := &clusterv1alpha1.LocalSecretReference{

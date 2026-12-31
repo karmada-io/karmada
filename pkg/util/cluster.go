@@ -53,6 +53,7 @@ const (
 type ClusterRegisterOption struct {
 	ClusterNamespace   string
 	ClusterName        string
+	ClusterLabels      map[string]string
 	ClusterID          string
 	ReportSecrets      []string
 	ClusterAPIEndpoint string

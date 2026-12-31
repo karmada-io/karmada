@@ -23,6 +23,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	kubeclient "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -98,6 +100,9 @@ type CommandJoinOption struct {
 	// ClusterKubeConfig is the cluster's kubeconfig path.
 	ClusterKubeConfig string
 
+	// ClusterLabels is the labels of the cluster.
+	ClusterLabels map[string]string
+
 	// ClusterProvider is the cluster's provider.
 	ClusterProvider string
 
@@ -145,6 +150,11 @@ func (j *CommandJoinOption) Validate(args []string) error {
 	if errMsgs := validation.ValidateClusterName(j.ClusterName); len(errMsgs) != 0 {
 		return fmt.Errorf("invalid cluster name(%s): %s", j.ClusterName, strings.Join(errMsgs, ";"))
 	}
+	if len(j.ClusterLabels) > 0 {
+		if errs := metav1validation.ValidateLabels(j.ClusterLabels, field.NewPath("clusterLabels")); len(errs) > 0 {
+			return fmt.Errorf("invalid cluster labels: %v", errs.ToAggregate())
+		}
+	}
 
 	if j.ClusterNamespace == names.NamespaceKarmadaSystem {
 		klog.Warningf("karmada-system is always reserved for Karmada control plane. We do not recommend using karmada-system to store secrets of member clusters. It may cause mistaken cleanup of resources.")
@@ -160,6 +170,8 @@ func (j *CommandJoinOption) AddFlags(flags *pflag.FlagSet) {
 		"Name of cluster context in kubeconfig. The current context is used by default.")
 	flags.StringVar(&j.ClusterKubeConfig, "cluster-kubeconfig", "",
 		"Path of the cluster's kubeconfig.")
+	flags.StringToStringVar(&j.ClusterLabels, "cluster-labels", nil,
+		"Labels to apply to the joining cluster in key=value pairs, separated by commas. For example: --cluster-labels=env=prod,team=platform.")
 	flags.StringVar(&j.ClusterProvider, "cluster-provider", "", "Provider of the joining cluster. The Karmada scheduler can use this information to spread workloads across providers for higher availability.")
 	flags.StringVar(&j.ClusterRegion, "cluster-region", "", "The region of the joining cluster. The Karmada scheduler can use this information to spread workloads across regions for higher availability.")
 	flags.StringSliceVar(&j.ClusterZones, "cluster-zones", nil, "The zones of the joining cluster. The Karmada scheduler can use this information to spread workloads across zones for higher availability.")
@@ -220,6 +232,7 @@ func (j *CommandJoinOption) RunJoinCluster(controlPlaneRestConfig, clusterConfig
 		ClusterNamespace:   j.ClusterNamespace,
 		ClusterName:        j.ClusterName,
 		ReportSecrets:      []string{util.KubeCredentials, util.KubeImpersonator},
+		ClusterLabels:      j.ClusterLabels,
 		ClusterProvider:    j.ClusterProvider,
 		ClusterRegion:      j.ClusterRegion,
 		ClusterZones:       j.ClusterZones,
@@ -269,6 +282,10 @@ func generateClusterInControllerPlane(opts util.ClusterRegisterOption) (*cluster
 	clusterObj.Spec.ImpersonatorSecretRef = &clusterv1alpha1.LocalSecretReference{
 		Namespace: opts.ImpersonatorSecret.Namespace,
 		Name:      opts.ImpersonatorSecret.Name,
+	}
+
+	if len(opts.ClusterLabels) > 0 {
+		clusterObj.Labels = opts.ClusterLabels
 	}
 
 	if opts.ClusterProvider != "" {
