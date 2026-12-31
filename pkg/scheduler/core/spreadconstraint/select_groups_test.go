@@ -17,7 +17,9 @@ limitations under the License.
 package spreadconstraint
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -66,6 +68,17 @@ func TestSelectGroups(t *testing.T) {
 			minConstraints: 2,
 			maxConstraints: 3,
 			target:         4,
+		},
+		{
+			name: "all groups required even when one reaches the target",
+			groups: []*GroupInfo{
+				{name: "R1", value: 2, weight: 80},
+				{name: "R2", value: 2, weight: 30},
+			},
+			minConstraints: 2,
+			maxConstraints: 2,
+			target:         2,
+			expected:       []string{"R1", "R2"},
 		},
 		{
 			name: "select one group",
@@ -267,6 +280,46 @@ func TestSelectGroups(t *testing.T) {
 			}
 			if !reflect.DeepEqual(tt.expected, groupNames) {
 				t.Errorf("expected: %v, but got %v", tt.expected, result)
+			}
+		})
+	}
+}
+
+func TestFindFeasiblePaths(t *testing.T) {
+	a := &GroupInfo{name: "a", value: 1}
+	b := &GroupInfo{name: "b", value: 1}
+	c := &GroupInfo{name: "c", value: 1}
+	d := &GroupInfo{name: "d", value: 3}
+
+	// The first path needs a fourth group to reach the target. The last
+	// path must use every group remaining after skipping a.
+	paths := findFeasiblePaths([]*GroupInfo{d, c, b, a}, 3, 4, 4)
+	want := [][]*GroupInfo{
+		{a, b, c, d},
+		{a, b, d},
+		{a, c, d},
+		{b, c, d},
+	}
+	if len(paths) != len(want) {
+		t.Fatalf("got %d paths, want %d: %v", len(paths), len(want), paths)
+	}
+	for i, path := range paths {
+		if path.id != i+1 || !slices.Equal(path.groups, want[i]) {
+			t.Errorf("got path %d %v, want path %d %v", path.id, path, i+1, &dfsPath{groups: want[i]})
+		}
+	}
+}
+
+func BenchmarkFindFeasiblePaths(b *testing.B) {
+	groups := make([]*GroupInfo, 20)
+	for i := range groups {
+		groups[i] = &GroupInfo{name: fmt.Sprintf("region-%02d", i), value: 1}
+	}
+	for _, minGroups := range []int{2, 19, 20} {
+		b.Run(fmt.Sprintf("minGroups=%d", minGroups), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				findFeasiblePaths(groups, minGroups, len(groups), minGroups)
 			}
 		})
 	}

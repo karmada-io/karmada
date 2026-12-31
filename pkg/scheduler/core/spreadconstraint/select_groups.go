@@ -171,17 +171,15 @@ func findFeasiblePaths(groups []*GroupInfo, minConstraint, maxConstraint, target
 			return
 		}
 
+		needed := minConstraint - rootPath.length()
 		for i := begin; i < len(groups); i++ {
-			sum += groups[i].value
-			rootPath.enqueue(groups[i])
-			dfsFunc(sum, i+1)
-
-			// stop backtracking when we have to traverse all groups to satisfy the minimum constraint.
-			if len(groups) == minConstraint {
+			// Stop once even taking all remaining groups would fall short of the minimum.
+			if len(groups)-i < needed {
 				break
 			}
 
-			sum -= groups[i].value
+			rootPath.enqueue(groups[i])
+			dfsFunc(sum+groups[i].value, i+1)
 			rootPath.popLast()
 		}
 	}
