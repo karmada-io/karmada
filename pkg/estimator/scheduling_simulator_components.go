@@ -48,7 +48,18 @@ func NewSchedulingSimulator(nodes []*schedulerframework.NodeInfo) *SchedulingSim
 // FF Algorithm Steps:
 // 1. For each complete set, try to schedule all components using first-fit strategy
 // 2. Continue until no more complete sets can be scheduled or upper limit is reached
+//
+// A set made of a single component gets the same result from two passes over the nodes
+// (see simulateSingleComponent) instead of one pass per set.
 func (s *SchedulingSimulator) SimulateScheduling(components []*pb.Component, upperBound int32) (int32, error) {
+	if len(components) == 1 && components[0] != nil && components[0].Replicas > 0 {
+		return s.simulateSingleComponent(components[0], upperBound)
+	}
+	return s.simulateSetBySet(components, upperBound)
+}
+
+// simulateSetBySet schedules one complete set at a time until a set does not fit or upperBound is reached.
+func (s *SchedulingSimulator) simulateSetBySet(components []*pb.Component, upperBound int32) (int32, error) {
 	var completeSets int32
 	// Try to schedule complete component sets until we can no longer do so or reach the upper limit.
 	for completeSets < upperBound {
@@ -80,11 +91,54 @@ func (s *SchedulingSimulator) scheduleComponentSet(components []*pb.Component) (
 	return true, nil
 }
 
-func (s *SchedulingSimulator) scheduleComponent(component *pb.Component) (bool, error) {
-	if component == nil {
-		return true, nil
+// simulateSingleComponent returns what simulateSetBySet returns for a set made of one component, and
+// leaves the nodes in the same state, while walking the nodes twice rather than once per set.
+// The replicas of one component are interchangeable, so k sets fit exactly when k*Replicas replicas
+// fit, and first fit places them on the nodes in the same order either way.
+func (s *SchedulingSimulator) simulateSingleComponent(component *pb.Component, upperBound int32) (int32, error) {
+	if upperBound <= 0 {
+		return 0, nil
+	}
+	requiredPerReplica, affinity, tolerations, err := replicaRequirements(component)
+	if err != nil {
+		return 0, err
+	}
+	request := requiredPerReplica.ResourceList()
+
+	// Count the replicas that fit, up to the replicas of upperBound sets.
+	wanted := int64(upperBound) * int64(component.Replicas)
+	var fit int64
+	for _, node := range s.nodes {
+		if fit == wanted {
+			break
+		}
+		if MatchNode(node, affinity, tolerations) {
+			fit += min(node.Allocatable.MaxDivided(request), wanted-fit)
+		}
 	}
 
+	// Place them all: set by set, the set that does not fit also takes the replicas that still fit.
+	remaining := fit
+	for _, node := range s.nodes {
+		if remaining == 0 {
+			break
+		}
+		if !MatchNode(node, affinity, tolerations) {
+			continue
+		}
+		placed := min(node.Allocatable.MaxDivided(request), remaining)
+		if placed == 0 {
+			continue
+		}
+		node.Allocatable.SubResource(requiredPerReplica.Clone().Multiply(placed))
+		remaining -= placed
+	}
+
+	return int32(fit / int64(component.Replicas)), nil // #nosec G115: fit <= upperBound*Replicas
+}
+
+// replicaRequirements returns the resources one replica of the component requests and the nodes it may run on.
+func replicaRequirements(component *pb.Component) (*util.Resource, nodeaffinity.RequiredNodeAffinity, []corev1.Toleration, error) {
 	var res corev1.ResourceList
 	var affinity nodeaffinity.RequiredNodeAffinity
 	var tolerations []corev1.Toleration
@@ -92,17 +146,29 @@ func (s *SchedulingSimulator) scheduleComponent(component *pb.Component) (bool, 
 	if component.ReplicaRequirements != nil {
 		res, err = component.ReplicaRequirements.UnmarshalResourceRequest()
 		if err != nil {
-			return false, err
+			return nil, affinity, nil, err
 		}
 
 		affinity, tolerations, err = GetAffinityAndTolerations(component.ReplicaRequirements.NodeClaim)
 		if err != nil {
-			return false, err
+			return nil, affinity, nil, err
 		}
 	}
 
 	requiredPerReplica := util.NewResource(res)
 	requiredPerReplica.AllowedPodNumber = 1
+	return requiredPerReplica, affinity, tolerations, nil
+}
+
+func (s *SchedulingSimulator) scheduleComponent(component *pb.Component) (bool, error) {
+	if component == nil {
+		return true, nil
+	}
+
+	requiredPerReplica, affinity, tolerations, err := replicaRequirements(component)
+	if err != nil {
+		return false, err
+	}
 	remaining := component.Replicas
 
 	for _, node := range s.nodes {

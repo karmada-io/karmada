@@ -18,6 +18,9 @@ package estimator
 
 import (
 	"fmt"
+	"math"
+	"math/rand"
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -449,5 +452,123 @@ func makeNode(name string, labels map[string]string, allocatable corev1.Resource
 			Allocatable: allocatable,
 			Capacity:    allocatable,
 		},
+	}
+}
+
+// TestSimulateScheduling_SingleComponentMatchesSetBySet checks that the single-component path returns the
+// same number of sets as scheduling one set at a time, and leaves every node with the same resources.
+func TestSimulateScheduling_SingleComponentMatchesSetBySet(t *testing.T) {
+	rng := rand.New(rand.NewSource(1)) // #nosec G404: deterministic test input
+	gpu := corev1.ResourceName("nvidia.com/gpu")
+	dedicated := corev1.Taint{Key: "dedicated", Value: "batch", Effect: corev1.TaintEffectNoSchedule}
+	newNodes := func() []*schedulerframework.NodeInfo {
+		nodes := make([]*schedulerframework.NodeInfo, 12)
+		for i := range nodes {
+			allocatable := corev1.ResourceList{
+				corev1.ResourceCPU:    *resource.NewMilliQuantity(int64(rng.Intn(8000)), resource.DecimalSI),
+				corev1.ResourceMemory: *resource.NewQuantity(int64(rng.Intn(16))<<30, resource.BinarySI),
+				corev1.ResourcePods:   *resource.NewQuantity(int64(rng.Intn(20)), resource.DecimalSI),
+			}
+			if i%3 == 0 {
+				allocatable[gpu] = *resource.NewQuantity(int64(rng.Intn(4)), resource.DecimalSI)
+			}
+			n := makeNode(fmt.Sprintf("node-%d", i), map[string]string{"zone": fmt.Sprintf("z%d", i%2)}, allocatable)
+			if i%4 == 3 {
+				n.Spec.Taints = []corev1.Taint{dedicated}
+			}
+			node := schedulerframework.NewNodeInfo()
+			node.SetNode(n)
+			node.Allocatable = util.NewResource(allocatable)
+			nodes[i] = node
+		}
+		return nodes
+	}
+	cloneNodes := func(nodes []*schedulerframework.NodeInfo) []*schedulerframework.NodeInfo {
+		out := make([]*schedulerframework.NodeInfo, len(nodes))
+		for i, node := range nodes {
+			out[i] = node.Clone()
+		}
+		return out
+	}
+	zone0 := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"z0"}}},
+	}}}
+	toleratesDedicated := []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "batch", Effect: corev1.TaintEffectNoSchedule}}
+	claims := []*pb.NodeClaim{
+		nil,
+		(&pb.NodeClaim{}).MustSetNodeAffinity(zone0),
+		(&pb.NodeClaim{}).MustSetTolerations(toleratesDedicated),
+		(&pb.NodeClaim{}).MustSetNodeAffinity(zone0).MustSetTolerations(toleratesDedicated),
+	}
+	requests := []corev1.ResourceList{
+		{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+		{corev1.ResourceCPU: resource.MustParse("1"), gpu: resource.MustParse("1")},
+		{corev1.ResourceMemory: resource.MustParse("3Gi")},
+		{},
+	}
+
+	for round := range 200 {
+		replicas := []int32{1, 2, 3, 7}[rng.Intn(4)]
+		upperBound := []int32{0, 1, 2, 5, 40, math.MaxInt32}[rng.Intn(6)]
+		component := &pb.Component{
+			Name:                "c",
+			Replicas:            replicas,
+			ReplicaRequirements: (&pb.ComponentReplicaRequirements{}).MustSetResourceRequest(requests[rng.Intn(len(requests))]),
+		}
+		component.ReplicaRequirements.NodeClaim = claims[rng.Intn(len(claims))]
+
+		nodes := newNodes()
+		fast, setBySet := NewSchedulingSimulator(nodes), NewSchedulingSimulator(cloneNodes(nodes))
+		got, err := fast.SimulateScheduling([]*pb.Component{component}, upperBound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := setBySet.simulateSetBySet([]*pb.Component{component}, upperBound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("round %d (replicas %d, upperBound %d): got %d sets, set by set gives %d", round, replicas, upperBound, got, want)
+		}
+		for i := range nodes {
+			if !reflect.DeepEqual(fast.nodes[i].Allocatable, setBySet.nodes[i].Allocatable) {
+				t.Fatalf("round %d (replicas %d, upperBound %d): node %d left with %+v, set by set leaves %+v",
+					round, replicas, upperBound, i, fast.nodes[i].Allocatable, setBySet.nodes[i].Allocatable)
+			}
+		}
+	}
+}
+
+// BenchmarkSimulateScheduling_SingleComponent estimates how many replicas of one component fit,
+// as GeneralEstimator does for a single-template workload on a cluster with resource models.
+func BenchmarkSimulateScheduling_SingleComponent(b *testing.B) {
+	component := []*pb.Component{{
+		Name:     "replica",
+		Replicas: 1,
+		ReplicaRequirements: (&pb.ComponentReplicaRequirements{}).MustSetResourceRequest(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("128Mi"),
+		}),
+	}}
+	for _, nodeCount := range []int32{10, 100, 500} {
+		b.Run(fmt.Sprintf("nodes=%d", nodeCount), func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				b.StopTimer()
+				nodes := make([]*schedulerframework.NodeInfo, nodeCount)
+				for i := range nodes {
+					nodes[i] = createNodeInfo(fmt.Sprintf("node-%d", i), corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("16"),
+						corev1.ResourceMemory: resource.MustParse("32Gi"),
+						corev1.ResourcePods:   resource.MustParse("110"),
+					})
+				}
+				b.StartTimer()
+				sets, err := NewSchedulingSimulator(nodes).SimulateScheduling(component, math.MaxInt32)
+				if err != nil || sets != 110*nodeCount {
+					b.Fatalf("got %d sets, err %v", sets, err)
+				}
+			}
+		})
 	}
 }
