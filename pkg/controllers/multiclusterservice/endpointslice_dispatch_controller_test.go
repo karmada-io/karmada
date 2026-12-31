@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -917,4 +918,111 @@ func (f *fakeClient) List(ctx context.Context, list client.ObjectList, opts ...c
 		return f.listError
 	}
 	return f.Client.List(ctx, list, opts...)
+}
+
+func endpointSliceManifest() []byte {
+	return []byte(`{
+		"apiVersion": "discovery.k8s.io/v1",
+		"kind": "EndpointSlice",
+		"metadata": {"name": "test-eps"}
+	}`)
+}
+
+func TestReconcileCleansEndpointSliceWorksWhenMCSIsGone(t *testing.T) {
+	eps := endpointSliceManifest()
+	provider := &workv1alpha1.Work{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "eps-work",
+			Namespace:  "karmada-es-provider",
+			Finalizers: []string{util.MCSEndpointSliceDispatchControllerFinalizer},
+			Labels: map[string]string{
+				util.MultiClusterServiceNameLabel:      "test-mcs",
+				util.MultiClusterServiceNamespaceLabel: "app",
+				util.EndpointSliceWorkManagedByLabel:   util.MultiClusterServiceKind,
+			},
+		},
+		Spec: workv1alpha1.WorkSpec{
+			Workload: workv1alpha1.WorkloadTemplate{
+				Manifests: []workv1alpha1.Manifest{{RawExtension: runtime.RawExtension{Raw: eps}}},
+			},
+		},
+	}
+	consumer := &workv1alpha1.Work{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "eps-work",
+			Namespace: "karmada-es-consumer",
+			Annotations: map[string]string{
+				util.EndpointSliceProvisionClusterAnnotation: "provider",
+			},
+			Labels: map[string]string{
+				util.MultiClusterServiceNameLabel:      "test-mcs",
+				util.MultiClusterServiceNamespaceLabel: "app",
+			},
+		},
+		Spec: workv1alpha1.WorkSpec{
+			Workload: workv1alpha1.WorkloadTemplate{
+				Manifests: []workv1alpha1.Manifest{{RawExtension: runtime.RawExtension{Raw: eps}}},
+			},
+		},
+	}
+
+	c := setupController(provider, consumer)
+	_, err := c.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: provider.Namespace, Name: provider.Name}})
+	assert.NoError(t, err)
+
+	gotProvider := &workv1alpha1.Work{}
+	err = c.Get(context.Background(), types.NamespacedName{Namespace: provider.Namespace, Name: provider.Name}, gotProvider)
+	assert.True(t, apierrors.IsNotFound(err), "provider EndpointSlice work should be deleted when its MultiClusterService is gone, got err=%v deletion=%v", err, gotProvider.DeletionTimestamp)
+
+	gotConsumer := &workv1alpha1.Work{}
+	err = c.Get(context.Background(), types.NamespacedName{Namespace: consumer.Namespace, Name: consumer.Name}, gotConsumer)
+	assert.True(t, apierrors.IsNotFound(err), "consumer EndpointSlice work should be deleted when its MultiClusterService is gone, got err=%v", err)
+}
+
+func TestReconcileKeepsSharedEndpointSliceWorkWhenMCSIsGone(t *testing.T) {
+	eps := endpointSliceManifest()
+	provider := &workv1alpha1.Work{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "eps-work",
+			Namespace:  "karmada-es-provider",
+			Finalizers: []string{util.MCSEndpointSliceDispatchControllerFinalizer},
+			Labels: map[string]string{
+				util.MultiClusterServiceNameLabel:      "test-mcs",
+				util.MultiClusterServiceNamespaceLabel: "app",
+				util.EndpointSliceWorkManagedByLabel:   util.MultiClusterServiceKind + "." + util.ServiceExportKind,
+			},
+		},
+		Spec: workv1alpha1.WorkSpec{
+			Workload: workv1alpha1.WorkloadTemplate{
+				Manifests: []workv1alpha1.Manifest{{RawExtension: runtime.RawExtension{Raw: eps}}},
+			},
+		},
+	}
+	consumer := &workv1alpha1.Work{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "eps-work",
+			Namespace: "karmada-es-consumer",
+			Annotations: map[string]string{
+				util.EndpointSliceProvisionClusterAnnotation: "provider",
+			},
+			Labels: map[string]string{
+				util.MultiClusterServiceNameLabel:      "test-mcs",
+				util.MultiClusterServiceNamespaceLabel: "app",
+			},
+		},
+	}
+
+	c := setupController(provider, consumer)
+	_, err := c.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: provider.Namespace, Name: provider.Name}})
+	assert.NoError(t, err)
+
+	gotProvider := &workv1alpha1.Work{}
+	err = c.Get(context.Background(), types.NamespacedName{Namespace: provider.Namespace, Name: provider.Name}, gotProvider)
+	assert.NoError(t, err, "shared provider EndpointSlice work should stay for ServiceExport")
+	assert.Empty(t, gotProvider.Labels[util.MultiClusterServiceNameLabel])
+	assert.Equal(t, util.ServiceExportKind, gotProvider.Labels[util.EndpointSliceWorkManagedByLabel])
+
+	gotConsumer := &workv1alpha1.Work{}
+	err = c.Get(context.Background(), types.NamespacedName{Namespace: consumer.Namespace, Name: consumer.Name}, gotConsumer)
+	assert.True(t, apierrors.IsNotFound(err), "consumer EndpointSlice work should be deleted when its MultiClusterService is gone, got err=%v", err)
 }
