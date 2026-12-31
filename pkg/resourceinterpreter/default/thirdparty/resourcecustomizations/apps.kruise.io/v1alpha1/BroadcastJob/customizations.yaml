@@ -59,6 +59,7 @@ spec:
           type = ''
           conditionsIndex = 0
           for i = 1, #statusItems do
+            type = ''
             if statusItems[i].status ~= nil and statusItems[i].status.active ~= nil then
               active = active + statusItems[i].status.active
             end
