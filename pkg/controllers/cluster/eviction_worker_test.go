@@ -24,9 +24,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/karmada-io/karmada/pkg/metrics"
 	"github.com/karmada-io/karmada/pkg/sharedcli/ratelimiterflag"
 	"github.com/karmada-io/karmada/pkg/util"
 )
@@ -73,10 +75,9 @@ func newLoggingRateLimiter[T comparable](t *testing.T, inner workqueue.TypedRate
 func TestEvictionWorker_Add_Enqueue_AddAfter(t *testing.T) {
 	var added atomic.Int32
 	w := &evictionWorker{
-		name:             "test-queue",
-		keyFunc:          util.KeyFunc(func(obj any) (util.QueueKey, error) { return obj, nil }),
-		reconcileFunc:    util.ReconcileFunc(func(_ util.QueueKey) error { added.Add(1); return nil }),
-		resourceKindFunc: func(_ any) (string, string) { return "cluster-a", "Pod" },
+		name:          "test-queue",
+		keyFunc:       util.KeyFunc(func(obj any) (util.QueueKey, error) { return obj, nil }),
+		reconcileFunc: util.ReconcileFunc(func(_ util.QueueKey) error { added.Add(1); return nil }),
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig[any](
 			ratelimiterflag.DefaultControllerRateLimiter[any](ratelimiterflag.Options{RateLimiterBaseDelay: time.Millisecond, RateLimiterMaxDelay: time.Millisecond, RateLimiterQPS: 1000, RateLimiterBucketSize: 1000}),
 			workqueue.TypedRateLimitingQueueConfig[any]{Name: "test-queue"},
@@ -328,4 +329,115 @@ func TestEvictionWorker_ThroughputWithDynamicRateLimiter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// evictionKindTotal returns the current value of the eviction_kind_total metric for the given labels.
+func evictionKindTotal(t *testing.T, clusterName, resourceKind string) float64 {
+	t.Helper()
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(metrics.ClusterCollectors()...)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatalf("failed to gather metrics: %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != "eviction_kind_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["member_cluster"] == clusterName && labels["resource_kind"] == resourceKind {
+				return metric.GetGauge().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestEvictionWorker_EvictionKindMetrics(t *testing.T) {
+	const resourceKind = "ResourceBinding"
+
+	newWorker := func(clusterName string, reconcileFunc util.ReconcileFunc) *evictionWorker {
+		return NewEvictionWorker(EvictionWorkerOptions{
+			Name:                 clusterName,
+			ReconcileFunc:        reconcileFunc,
+			ResourceKindFunc:     func(_ any) (string, string) { return clusterName, resourceKind },
+			EvictionQueueOptions: EvictionQueueOptions{ResourceEvictionRate: 100},
+		}).(*evictionWorker)
+	}
+	expect := func(t *testing.T, w *evictionWorker, when string, want float64) {
+		t.Helper()
+		if got := evictionKindTotal(t, w.name, resourceKind); got != want {
+			t.Errorf("eviction_kind_total %s = %v, want %v", when, got, want)
+		}
+	}
+	waitQueued := func(t *testing.T, w *evictionWorker) {
+		t.Helper()
+		if err := wait.PollUntilContextTimeout(t.Context(), time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+			return w.queue.Len() == 1, nil
+		}); err != nil {
+			t.Fatalf("item was not queued: %v", err)
+		}
+	}
+
+	t.Run("duplicate adds are counted once", func(t *testing.T) {
+		w := newWorker("metrics-add", func(_ util.QueueKey) error { return nil })
+		for range 5 {
+			w.Add("item")
+		}
+		expect(t, w, "after duplicate adds", 1)
+		w.processNextWorkItem(t.Context())
+		expect(t, w, "after processing", 0)
+	})
+
+	t.Run("duplicate delayed adds are counted once when they are due", func(t *testing.T) {
+		w := newWorker("metrics-add-after", func(_ util.QueueKey) error { return nil })
+		for range 5 {
+			w.AddAfter("item", 50*time.Millisecond)
+		}
+		waitQueued(t, w)
+		expect(t, w, "after the delay", 1)
+		w.processNextWorkItem(t.Context())
+		expect(t, w, "after processing", 0)
+	})
+
+	t.Run("item added again while it is processed is counted again", func(t *testing.T) {
+		var w *evictionWorker
+		readd := true
+		w = newWorker("metrics-readd", func(_ util.QueueKey) error {
+			expect(t, w, "during processing", 0)
+			if readd {
+				readd = false
+				w.Add("item")
+				w.Add("item")
+			}
+			return nil
+		})
+		w.Add("item")
+		w.processNextWorkItem(t.Context())
+		expect(t, w, "after being added again", 1)
+		w.processNextWorkItem(t.Context())
+		expect(t, w, "after processing again", 0)
+	})
+
+	t.Run("failed item is counted again when it is retried", func(t *testing.T) {
+		fail := true
+		w := newWorker("metrics-retry", func(_ util.QueueKey) error {
+			if fail {
+				fail = false
+				return errors.New("boom")
+			}
+			return nil
+		})
+		w.Add("item")
+		w.processNextWorkItem(t.Context())
+		waitQueued(t, w)
+		expect(t, w, "after requeue", 1)
+		w.processNextWorkItem(t.Context())
+		expect(t, w, "after the retry succeeded", 0)
+	})
 }

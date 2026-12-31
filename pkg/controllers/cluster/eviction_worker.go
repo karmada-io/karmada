@@ -28,17 +28,54 @@ import (
 )
 
 type evictionWorker struct {
-	name             string
-	keyFunc          util.KeyFunc
-	reconcileFunc    util.ReconcileFunc
-	resourceKindFunc func(key any) (clusterName, resourceKind string)
-	queue            workqueue.TypedRateLimitingInterface[any]
+	name          string
+	keyFunc       util.KeyFunc
+	reconcileFunc util.ReconcileFunc
+	queue         workqueue.TypedRateLimitingInterface[any]
 	// pacer is the combined limiter (dynamic + default) used to throttle the
 	// processing throughput between items even when initial enqueues are immediate.
 	pacer workqueue.TypedRateLimiter[any]
 	// pacerKey is a sentinel key used for pacing. We call When/Forget on this key
 	// for each successfully processed item to avoid exponential backoff accumulation.
 	pacerKey any
+}
+
+// kindCountingQueue counts the items waiting in the queue by resource kind.
+// The workqueue calls Push and Pop while holding its lock and after dropping
+// duplicate items, so the metric always matches the items in the queue.
+type kindCountingQueue struct {
+	workqueue.Queue[any]
+	resourceKindFunc func(key any) (clusterName, resourceKind string)
+}
+
+// Push adds the item to the queue and increases the metric.
+func (q *kindCountingQueue) Push(item any) {
+	q.Queue.Push(item)
+	clusterName, resourceKind := q.resourceKindFunc(item)
+	metrics.RecordEvictionKindMetrics(clusterName, resourceKind, true)
+}
+
+// Pop retrieves an item from the queue and decreases the metric.
+func (q *kindCountingQueue) Pop() any {
+	item := q.Queue.Pop()
+	clusterName, resourceKind := q.resourceKindFunc(item)
+	metrics.RecordEvictionKindMetrics(clusterName, resourceKind, false)
+	return item
+}
+
+// newEvictionQueue creates a rate limiting queue which reports the eviction kind metric if resourceKindFunc is set.
+func newEvictionQueue(name string, rateLimiter workqueue.TypedRateLimiter[any], resourceKindFunc func(key any) (clusterName, resourceKind string)) workqueue.TypedRateLimitingInterface[any] {
+	queue := workqueue.DefaultQueue[any]()
+	if resourceKindFunc != nil {
+		queue = &kindCountingQueue{Queue: queue, resourceKindFunc: resourceKindFunc}
+	}
+	return workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter, workqueue.TypedRateLimitingQueueConfig[any]{
+		Name: name,
+		DelayingQueue: workqueue.NewTypedDelayingQueueWithConfig(workqueue.TypedDelayingQueueConfig[any]{
+			Name:  name,
+			Queue: workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[any]{Name: name, Queue: queue}),
+		}),
+	})
 }
 
 // NewEvictionWorker creates a new EvictionWorker with dynamic rate limiting.
@@ -49,15 +86,12 @@ func NewEvictionWorker(opts EvictionWorkerOptions) util.AsyncWorker {
 	)
 
 	return &evictionWorker{
-		name:             opts.Name,
-		keyFunc:          opts.KeyFunc,
-		reconcileFunc:    opts.ReconcileFunc,
-		resourceKindFunc: opts.ResourceKindFunc,
-		queue: workqueue.NewTypedRateLimitingQueueWithConfig[any](rateLimiter, workqueue.TypedRateLimitingQueueConfig[any]{
-			Name: opts.Name,
-		}),
-		pacer:    rateLimiter,
-		pacerKey: struct{}{},
+		name:          opts.Name,
+		keyFunc:       opts.KeyFunc,
+		reconcileFunc: opts.ReconcileFunc,
+		queue:         newEvictionQueue(opts.Name, rateLimiter, opts.ResourceKindFunc),
+		pacer:         rateLimiter,
+		pacerKey:      struct{}{},
 	}
 }
 
@@ -85,12 +119,6 @@ func (w *evictionWorker) Add(item any) {
 
 	w.queue.Add(item)
 	metrics.RecordEvictionQueueMetrics(w.name, float64(w.queue.Len()))
-
-	// Update resource kind metrics if possible
-	if w.resourceKindFunc != nil {
-		clusterName, resourceKind := w.resourceKindFunc(item)
-		metrics.RecordEvictionKindMetrics(clusterName, resourceKind, true)
-	}
 }
 
 // AddAfter adds an item to the queue after a delay and updates metrics.
@@ -102,12 +130,6 @@ func (w *evictionWorker) AddAfter(item any, duration time.Duration) {
 
 	w.queue.AddAfter(item, duration)
 	metrics.RecordEvictionQueueMetrics(w.name, float64(w.queue.Len()))
-
-	// Update resource kind metrics if possible
-	if w.resourceKindFunc != nil {
-		clusterName, resourceKind := w.resourceKindFunc(item)
-		metrics.RecordEvictionKindMetrics(clusterName, resourceKind, true)
-	}
 }
 
 // worker processes items from the queue until the context is canceled.
@@ -128,12 +150,6 @@ func (w *evictionWorker) processNextWorkItem(ctx context.Context) bool {
 	// Update queue metrics
 	metrics.RecordEvictionQueueMetrics(w.name, float64(w.queue.Len()))
 
-	// Get resource metadata for metrics
-	var clusterName, resourceKind string
-	if w.resourceKindFunc != nil {
-		clusterName, resourceKind = w.resourceKindFunc(key)
-	}
-
 	// Process the item and measure latency
 	startTime := time.Now()
 	err := w.reconcileFunc(key)
@@ -142,15 +158,11 @@ func (w *evictionWorker) processNextWorkItem(ctx context.Context) bool {
 	if err != nil {
 		// Requeue with rate limiting on error
 		w.queue.AddRateLimited(key)
-		// Item remains in queue, so don't decrease metrics count
 		return true
 	}
 
 	// Successfully processed
 	w.queue.Forget(key)
-
-	// Decrease resource kind count only after successful processing
-	metrics.RecordEvictionKindMetrics(clusterName, resourceKind, false)
 
 	// Apply pacing between items to enforce overall throughput, based on the
 	// combined limiter (dynamic health-aware + default backoff/bucket).
