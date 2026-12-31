@@ -21,12 +21,22 @@ import (
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 
 	"github.com/karmada-io/karmada/pkg/generated/clientset/versioned"
+	fakeclientset "github.com/karmada-io/karmada/pkg/generated/clientset/versioned/fake"
 	"github.com/karmada-io/karmada/pkg/karmadactl/util"
 )
 
 // TestFactory extends cmdutil.Factory
 type TestFactory struct {
 	*cmdtesting.TestFactory
+
+	// KarmadaClient is the fake karmada clientset returned by KarmadaClientSet.
+	// Tests may replace it with a clientset pre-populated with the objects they need.
+	KarmadaClient versioned.Interface
+
+	// MemberClusterFactory is the cmdutil.Factory returned by FactoryForMemberCluster.
+	// When nil, FactoryForMemberCluster falls back to the embedded TestFactory, so
+	// member cluster clients share the same fake behavior as the karmada one.
+	MemberClusterFactory cmdutil.Factory
 }
 
 var _ util.Factory = (*TestFactory)(nil)
@@ -34,18 +44,26 @@ var _ util.Factory = (*TestFactory)(nil)
 // NewTestFactory returns an initialized TestFactory instance
 func NewTestFactory() *TestFactory {
 	return &TestFactory{
-		TestFactory: cmdtesting.NewTestFactory(),
+		TestFactory:   cmdtesting.NewTestFactory(),
+		KarmadaClient: fakeclientset.NewSimpleClientset(),
 	}
 }
 
-// KarmadaClientSet returns a karmada clientset
+// KarmadaClientSet returns a fake karmada clientset. It returns the clientset
+// configured on the TestFactory, creating an empty one if none has been set.
 func (t *TestFactory) KarmadaClientSet() (versioned.Interface, error) {
-	// TODO implement me
-	panic("implement me")
+	if t.KarmadaClient == nil {
+		t.KarmadaClient = fakeclientset.NewSimpleClientset()
+	}
+	return t.KarmadaClient, nil
 }
 
-// FactoryForMemberCluster returns a cmdutil.Factory for the member cluster
+// FactoryForMemberCluster returns a cmdutil.Factory for the member cluster.
+// It returns MemberClusterFactory when configured, otherwise it falls back to
+// the embedded TestFactory so callers can reuse the same fake clients.
 func (t *TestFactory) FactoryForMemberCluster(_ string) (cmdutil.Factory, error) {
-	// TODO implement me
-	panic("implement me")
+	if t.MemberClusterFactory != nil {
+		return t.MemberClusterFactory, nil
+	}
+	return t.TestFactory, nil
 }
