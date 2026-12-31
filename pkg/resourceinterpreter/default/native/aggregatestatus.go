@@ -753,6 +753,7 @@ func aggregateHorizontalPodAutoscalerStatus(object *unstructured.Unstructured, a
 
 		newStatus.CurrentReplicas += temp.CurrentReplicas
 		newStatus.DesiredReplicas += temp.DesiredReplicas
+		newStatus.Conditions = mergeHorizontalPodAutoscalerConditions(newStatus.Conditions, temp.Conditions, item.ClusterName)
 	}
 
 	if reflect.DeepEqual(hpa.Status, *newStatus) {
@@ -762,4 +763,33 @@ func aggregateHorizontalPodAutoscalerStatus(object *unstructured.Unstructured, a
 
 	hpa.Status = *newStatus
 	return helper.ToUnstructured(hpa)
+}
+
+// mergeHorizontalPodAutoscalerConditions merges the conditions of one member HPA into the aggregated conditions.
+// For each condition type, the first member condition is kept until a member reports the type in an unhealthy
+// state (AbleToScale or ScalingActive not True, ScalingLimited not False). The first unhealthy condition is kept,
+// with the cluster name in its message.
+func mergeHorizontalPodAutoscalerConditions(aggregated, member []autoscalingv2.HorizontalPodAutoscalerCondition,
+	clusterName string) []autoscalingv2.HorizontalPodAutoscalerCondition {
+	unhealthy := func(condition *autoscalingv2.HorizontalPodAutoscalerCondition) bool {
+		if condition.Type == autoscalingv2.ScalingLimited {
+			return condition.Status != corev1.ConditionFalse
+		}
+		return condition.Status != corev1.ConditionTrue
+	}
+	for _, condition := range member {
+		if unhealthy(&condition) {
+			condition.Message = fmt.Sprintf("cluster(%s): %s", clusterName, condition.Message)
+		}
+		index := slices.IndexFunc(aggregated, func(c autoscalingv2.HorizontalPodAutoscalerCondition) bool {
+			return c.Type == condition.Type
+		})
+		switch {
+		case index < 0:
+			aggregated = append(aggregated, condition)
+		case !unhealthy(&aggregated[index]) && unhealthy(&condition):
+			aggregated[index] = condition
+		}
+	}
+	return aggregated
 }

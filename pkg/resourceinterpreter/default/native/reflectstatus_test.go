@@ -286,6 +286,44 @@ func Test_reflectHorizontalPodAutoscalerStatus(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "HPA with conditions",
+			object: func() *unstructured.Unstructured {
+				hpa := &autoscalingv2.HorizontalPodAutoscaler{
+					TypeMeta: metav1.TypeMeta{
+						Kind:       "HorizontalPodAutoscaler",
+						APIVersion: autoscalingv2.SchemeGroupVersion.String(),
+					},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-hpa",
+						Namespace: "test-ns",
+					},
+					Status: autoscalingv2.HorizontalPodAutoscalerStatus{
+						CurrentReplicas: 2,
+						DesiredReplicas: 2,
+						Conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+							{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "ReadyForNewScale"},
+							{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, Reason: "FailedGetResourceMetric"},
+						},
+					},
+				}
+				obj, _ := helper.ToUnstructured(hpa)
+				return obj
+			}(),
+			want: func() *runtime.RawExtension {
+				status := &autoscalingv2.HorizontalPodAutoscalerStatus{
+					CurrentReplicas: 2,
+					DesiredReplicas: 2,
+					Conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+						{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "ReadyForNewScale"},
+						{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, Reason: "FailedGetResourceMetric"},
+					},
+				}
+				raw, _ := helper.BuildStatusRawExtension(status)
+				return raw
+			}(),
+			wantErr: false,
+		},
+		{
 			name: "HPA without status",
 			object: &unstructured.Unstructured{
 				Object: map[string]any{
