@@ -17,11 +17,13 @@ limitations under the License.
 package etcd
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kuberuntime "k8s.io/apimachinery/pkg/runtime"
 	clientset "k8s.io/client-go/kubernetes"
@@ -104,12 +106,81 @@ func installKarmadaEtcd(client clientset.Interface, name, namespace string, cfg 
 		return fmt.Errorf("error when creating Etcd statefulset, err: %w", err)
 	}
 
+	if err := reconcileEtcdPVCMetadata(client, etcdStatefulSet, cfg.VolumeData); err != nil {
+		return err
+	}
+
 	ownerRef := *metav1.NewControllerRef(etcdStatefulSet, StatefulSetGVK)
 	if err := pdb.EnsurePodDisruptionBudget(client, util.KarmadaEtcdName(name), namespace, cfg.CommonSettings.PodDisruptionBudgetConfig, etcdStatefulSet.Spec.Template.Labels, []metav1.OwnerReference{ownerRef}); err != nil {
 		return fmt.Errorf("failed to ensure PDB for etcd component %s, err: %w", util.KarmadaEtcdName(name), err)
 	}
 
 	return nil
+}
+
+// reconcileEtcdPVCMetadata applies configured volume claim labels and annotations to existing
+// etcd PVCs. StatefulSet volumeClaimTemplates are immutable, so metadata configured on an
+// existing Karmada instance cannot be applied by updating the StatefulSet.
+func reconcileEtcdPVCMetadata(client clientset.Interface, sts *appsv1.StatefulSet, volumeData *operatorv1alpha1.VolumeData) error {
+	if volumeData == nil || volumeData.VolumeClaim == nil {
+		return nil
+	}
+	desiredLabels := volumeData.VolumeClaim.Labels
+	desiredAnnotations := volumeData.VolumeClaim.Annotations
+	if len(desiredLabels) == 0 && len(desiredAnnotations) == 0 {
+		return nil
+	}
+
+	replicas := int32(1)
+	if sts.Spec.Replicas != nil {
+		replicas = *sts.Spec.Replicas
+	}
+	for ordinal := int32(0); ordinal < replicas; ordinal++ {
+		pvcName := fmt.Sprintf("%s-%s-%d", constants.EtcdDataVolumeName, sts.Name, ordinal)
+		pvc, err := client.CoreV1().PersistentVolumeClaims(sts.Namespace).Get(context.TODO(), pvcName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get etcd PVC %s: %w", pvcName, err)
+		}
+		if err := updateEtcdPVCMetadata(client, pvc, desiredLabels, desiredAnnotations); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func updateEtcdPVCMetadata(client clientset.Interface, pvc *corev1.PersistentVolumeClaim, desiredLabels, desiredAnnotations map[string]string) error {
+	updated := pvc.DeepCopy()
+	var labelsChanged, annotationsChanged bool
+	updated.Labels, labelsChanged = mergeMetadata(updated.Labels, desiredLabels)
+	updated.Annotations, annotationsChanged = mergeMetadata(updated.Annotations, desiredAnnotations)
+	if !labelsChanged && !annotationsChanged {
+		return nil
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims(updated.Namespace).Update(context.TODO(), updated, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("failed to update metadata of etcd PVC %s: %w", pvc.Name, err)
+	}
+	return nil
+}
+
+func mergeMetadata(current, desired map[string]string) (map[string]string, bool) {
+	if len(desired) == 0 {
+		return current, false
+	}
+	if current == nil {
+		current = make(map[string]string, len(desired))
+	}
+	changed := false
+	for key, value := range desired {
+		if current[key] != value {
+			current[key] = value
+			changed = true
+		}
+	}
+	return current, changed
 }
 
 func createEtcdService(client clientset.Interface, name, namespace string) error {
