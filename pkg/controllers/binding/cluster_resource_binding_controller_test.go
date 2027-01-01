@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha1 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
@@ -477,5 +478,33 @@ func TestClusterResourceBindingController_newOverridePolicyFunc(t *testing.T) {
 				return
 			}
 		})
+	}
+}
+
+func TestClusterResourceBindingController_newClusterFunc(t *testing.T) {
+	bindings := []*workv1alpha2.ClusterResourceBinding{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "scheduled"},
+			Spec:       workv1alpha2.ResourceBindingSpec{Clusters: []workv1alpha2.TargetCluster{{Name: "member1"}}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-cluster"},
+			Spec:       workv1alpha2.ResourceBindingSpec{Clusters: []workv1alpha2.TargetCluster{{Name: "member2"}}},
+		},
+	}
+	c, err := makeFakeCRBCByResource(nil)
+	if err != nil {
+		t.Fatalf("makeFakeCRBCByResource %v", err)
+	}
+	for _, crb := range bindings {
+		if err := c.Client.Create(context.Background(), crb); err != nil {
+			t.Fatalf("create crb %v", err)
+		}
+	}
+
+	got := c.newClusterFunc()(context.Background(), &clusterv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "member1"}})
+	want := []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "scheduled"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("newClusterFunc() = %v, want %v", got, want)
 	}
 }

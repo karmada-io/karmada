@@ -21,10 +21,13 @@ import (
 	"sort"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	clusterv1alpha1 "github.com/karmada-io/karmada/pkg/apis/cluster/v1alpha1"
 	policyv1alpha1 "github.com/karmada-io/karmada/pkg/apis/policy/v1alpha1"
 	workv1alpha2 "github.com/karmada-io/karmada/pkg/apis/work/v1alpha2"
 )
@@ -603,5 +606,38 @@ func generateJobWorkload(name string) *unstructured.Unstructured {
 				"parallelism": int64(2),
 			},
 		},
+	}
+}
+
+func Test_clusterOverrideTargetChanged(t *testing.T) {
+	base := &clusterv1alpha1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "member1", Labels: map[string]string{"env": "dev"}},
+		Spec:       clusterv1alpha1.ClusterSpec{Provider: "aws", Region: "us-east-1", Zones: []string{"a"}},
+	}
+	tests := []struct {
+		name   string
+		mutate func(c *clusterv1alpha1.Cluster)
+		want   bool
+	}{
+		{name: "label added", mutate: func(c *clusterv1alpha1.Cluster) { c.Labels["region"] = "cn" }, want: true},
+		{name: "provider changed", mutate: func(c *clusterv1alpha1.Cluster) { c.Spec.Provider = "gcp" }, want: true},
+		{name: "region changed", mutate: func(c *clusterv1alpha1.Cluster) { c.Spec.Region = "eu-west-1" }, want: true},
+		{name: "zones changed", mutate: func(c *clusterv1alpha1.Cluster) { c.Spec.Zones = []string{"a", "b"} }, want: true},
+		{name: "taint added", mutate: func(c *clusterv1alpha1.Cluster) {
+			c.Spec.Taints = []corev1.Taint{{Key: "k", Effect: corev1.TaintEffectNoSchedule}}
+		}, want: false},
+		{name: "status changed", mutate: func(c *clusterv1alpha1.Cluster) { c.Status.KubernetesVersion = "v1.34.0" }, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updated := base.DeepCopy()
+			tt.mutate(updated)
+			if got := clusterOverrideTargetChanged.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: updated}); got != tt.want {
+				t.Errorf("Update() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if clusterOverrideTargetChanged.Create(event.CreateEvent{Object: base}) {
+		t.Errorf("Create() = true, want false")
 	}
 }
