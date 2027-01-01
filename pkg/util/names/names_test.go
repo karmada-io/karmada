@@ -167,16 +167,16 @@ func TestGenerateBindingName(t *testing.T) {
 			expect:   "system.controller.tom-role",
 		},
 		{
-			testCase: "clusterRole kind resource",
+			testCase: "clusterRole kind resource with consecutive colons",
 			kind:     "ClusterRole",
 			name:     "system::tom",
-			expect:   "system..tom-clusterrole",
+			expect:   "system--tom-clusterrole",
 		},
 		{
-			testCase: "roleBinding kind resource",
+			testCase: "roleBinding kind resource with consecutive colons",
 			kind:     "RoleBinding",
 			name:     "system::tt:tom",
-			expect:   "system..tt.tom-rolebinding",
+			expect:   "system--tt.tom-rolebinding",
 		},
 		{
 			testCase: "clusterRoleBinding kind resource",
@@ -221,6 +221,13 @@ func TestGenerateWorkName(t *testing.T) {
 			namespace: "default",
 			workname:  "default-work.pod-pods",
 		},
+		{
+			testCase:  "non nil namespace, consecutive colons in name",
+			kind:      "Pods",
+			name:      "work::pod",
+			namespace: "default",
+			workname:  "default-work--pod-pods",
+		},
 	}
 
 	for _, test := range tests {
@@ -228,10 +235,12 @@ func TestGenerateWorkName(t *testing.T) {
 
 		hash := fnv.New32a()
 		hashutil.DeepHashObject(hash, test.workname)
-		if strings.Contains(test.name, ":") {
-			test.name = strings.ReplaceAll(test.name, ":", ".")
+		normalizedName := strings.ToLower(test.name)
+		if strings.Contains(normalizedName, "::") {
+			normalizedName = strings.ReplaceAll(normalizedName, "::", "--")
 		}
-		if result := fmt.Sprintf("%s-%s", strings.ToLower(test.name), rand.SafeEncodeString(fmt.Sprint(hash.Sum32()))); result != got {
+		normalizedName = strings.ReplaceAll(normalizedName, ":", ".")
+		if result := fmt.Sprintf("%s-%s", normalizedName, rand.SafeEncodeString(fmt.Sprint(hash.Sum32()))); result != got {
 			t.Errorf("Test %s failed: expected %v, but got %v", test.testCase, result, got)
 		}
 	}
@@ -443,6 +452,13 @@ func TestGeneratePolicyName(t *testing.T) {
 			resourcename: "system:foo",
 			gvk:          "rand",
 			expected:     "system.foo-b4978784",
+		},
+		{
+			name:         "generate policy name with consecutive colons",
+			namespace:    "ns-foo",
+			resourcename: "system::foo",
+			gvk:          "rand",
+			expected:     "system--foo-b4978784",
 		},
 	}
 	for _, test := range tests {

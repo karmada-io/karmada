@@ -110,11 +110,18 @@ func GenerateBindingName(kind, name string) string {
 	// by CRD resources, we only handle the most common ones now for performance concerns.
 	// For more information about the DNS subdomain name, please refer to
 	// https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#dns-subdomain-names.
-	if strings.Contains(name, ":") {
-		name = strings.ReplaceAll(name, ":", ".")
-	}
+	return strings.ToLower(normalizeNameForDNS(name) + "-" + kind)
+}
 
-	return strings.ToLower(name + "-" + kind)
+// normalizeNameForDNS converts characters allowed in Kubernetes object names but not in DNS subdomains.
+// A single colon keeps the previous dot mapping; pairs of consecutive colons map to dashes so
+// the generated name never contains invalid consecutive dots.
+func normalizeNameForDNS(name string) string {
+	if !strings.Contains(name, ":") {
+		return name
+	}
+	name = strings.ReplaceAll(name, "::", "--")
+	return strings.ReplaceAll(name, ":", ".")
 }
 
 // GenerateBindingReferenceKey will generate the key of binding object with the hash of its namespace and name.
@@ -139,10 +146,7 @@ func GenerateWorkName(kind, name, namespace string) string {
 	// by CRD resources, we only handle the most common ones now for performance concerns.
 	// For more information about the DNS subdomain name, please refer to
 	// https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#dns-subdomain-names.
-	if strings.Contains(name, ":") {
-		name = strings.ReplaceAll(name, ":", ".")
-	}
-	name = strings.ToLower(name)
+	name = strings.ToLower(normalizeNameForDNS(name))
 
 	var workName string
 	if len(namespace) == 0 {
@@ -209,10 +213,7 @@ func GeneratePolicyName(namespace, name, gvk string) string {
 	// by CRD resources, we only handle the most common ones now for performance concerns.
 	// For more information about the DNS subdomain name, please refer to
 	// https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#dns-subdomain-names.
-	if strings.Contains(name, ":") {
-		name = strings.ReplaceAll(name, ":", ".")
-	}
-	return strings.ToLower(fmt.Sprintf("%s-%s", name, rand.SafeEncodeString(fmt.Sprint(hash.Sum32()))))
+	return strings.ToLower(fmt.Sprintf("%s-%s", normalizeNameForDNS(name), rand.SafeEncodeString(fmt.Sprint(hash.Sum32()))))
 }
 
 // NamespacedKey generates key with namespace and name.
