@@ -54,7 +54,8 @@ spec:
           end
 
           for i, task in ipairs(tasks) do
-            local replicas = to_num(task.minAvailable, 1)
+            -- Volcano defaults a task's minAvailable to the task's replicas.
+            local replicas = to_num(task.minAvailable, to_num(task.replicas, 1))
             local requires = kube.accuratePodRequirements(task.template)
             -- Determine a stable component name with sensible defaults
             local taskName = task.name
