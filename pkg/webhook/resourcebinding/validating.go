@@ -367,7 +367,7 @@ func (v *ValidatingAdmission) processSingleFRQ(frqItem *policyv1alpha1.Federated
 
 	potentialNewOverallUsedForThisFRQ := addResourceLists(frqItem.Status.OverallUsed, deltaForThisFRQ)
 
-	isAllowed, errMsg := isAllowed(potentialNewOverallUsedForThisFRQ, frqItem)
+	isAllowed, errMsg := isAllowed(potentialNewOverallUsedForThisFRQ, deltaForThisFRQ, frqItem)
 	if !isAllowed {
 		klog.Warningf("Quota exceeded for FederatedResourceQuota %s/%s. ResourceBinding %s/%s will be denied. %s",
 			frqItem.Namespace, frqItem.Name, rbNamespace, rbName, errMsg)
@@ -525,13 +525,19 @@ func addResourceLists(list1, list2 corev1.ResourceList) corev1.ResourceList {
 	return result
 }
 
-func isAllowed(requested corev1.ResourceList, frqItem *policyv1alpha1.FederatedResourceQuota) (bool, string) {
+// isAllowed checks the new usage against the limits, but only for resources whose usage grows.
+// Like Kubernetes ResourceQuota, a change that keeps or lowers the usage of a resource is admitted
+// even when that resource is above its limit, so that users can get back under a lowered limit.
+func isAllowed(requested, delta corev1.ResourceList, frqItem *policyv1alpha1.FederatedResourceQuota) (bool, string) {
 	allowedLimits := frqItem.Spec.Overall
 	if allowedLimits == nil {
 		return true, ""
 	}
 	for name, reqQty := range requested {
 		if reqQty.IsZero() {
+			continue
+		}
+		if deltaQty, ok := delta[name]; !ok || deltaQty.Sign() <= 0 {
 			continue
 		}
 		limitQty, ok := allowedLimits[name]
